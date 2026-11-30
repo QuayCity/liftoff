@@ -31,13 +31,13 @@
     "oracledb": "^26.0.0",
     "pg": "^8.23.1",
     "smol-toml": "^1.9.1",
-    "tedious": "^20.3.8"
+    "tedious": "^20.4.3"
   },
   "optionalDependencies": {
     "@napi-rs/keyring": "^2.1.2"
   },
   "devDependencies": {
-    "@types/node": "^24.19.2",
+    "@types/node": "^24.19.4",
     "@types/oracledb": "^26.0.1",
     "@types/pg": "^8.23.1",
     "esbuild": "^0.28.2",
