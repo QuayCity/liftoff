@@ -13,7 +13,7 @@ services:
       - ./test-databases/postgres-init.sql:/docker-entrypoint-initdb.d/init.sql:ro
 
   bouncer:
-    image: edoburu/pgbouncer:latest
+    image: edoburu/pgbouncer:v1.26.2-p0@sha256:001ba8507c02529935f25116d7ca678b95a1112c7b1d8b682f6d986b8c76f28c
     container_name: liftoff-bouncer
     restart: unless-stopped
     environment:

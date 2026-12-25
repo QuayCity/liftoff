@@ -24,7 +24,11 @@ async function main(): Promise<void> {
   fs.appendFileSync(path.join(workspace, 'liftoff.toml'), `\n[environments.test]\nurl = "${pg}/shop_test"\nrole = "test"\nallow_clean = true\n`)
   fs.writeFileSync(path.join(workspace, 'migrations', 'V1__orders.sql'), 'create table orders (id bigint primary key);\n')
   fs.mkdirSync(path.join(workspace, '.vscode'))
-  fs.writeFileSync(path.join(workspace, '.vscode', 'settings.json'), JSON.stringify({ 'liftoff.cliPath': cli }))
+  // A program to run is this computer's setting: one that comes with a project must not count.
+  fs.writeFileSync(path.join(workspace, '.vscode', 'settings.json'), JSON.stringify({ 'liftoff.cliPath': path.join(workspace, 'not-liftoff') }))
+  const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'lo-user-'))
+  fs.mkdirSync(path.join(userData, 'User'))
+  fs.writeFileSync(path.join(userData, 'User', 'settings.json'), JSON.stringify({ 'liftoff.cliPath': cli }))
   execFileSync(cli, ['-C', workspace, '-e', 'test', 'clean'])
   // A dev database with the orders table on it, for the Schema Model view, and a scratch one to build the model on.
   fs.appendFileSync(path.join(workspace, 'liftoff.toml'), `
@@ -43,13 +47,13 @@ role = "scratch"
   await runTests({
     extensionDevelopmentPath: extensionDir,
     extensionTestsPath: path.join(__dirname, 'suite.js'),
-    launchArgs: [workspace, '--disable-extensions', '--skip-welcome', '--skip-release-notes'],
+    launchArgs: [workspace, `--user-data-dir=${userData}`, '--disable-extensions', '--skip-welcome', '--skip-release-notes'],
     extensionTestsEnv: { LIFTOFF_WORKSPACE: workspace },
   })
   // VS Code can exit 0 without running the suite at all (e.g. a broken download), so the suite
   // leaves a file behind when it gets to the end.
   if (!fs.existsSync(path.join(workspace, '.suite-passed'))) throw new Error('VS Code exited without running the suite to the end')
-  fs.rmSync(workspace, { recursive: true, force: true })
+  for (const dir of [workspace, userData]) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
 }
 
 main().catch((e) => {

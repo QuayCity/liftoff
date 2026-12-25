@@ -9,7 +9,7 @@ import type { Config, Environment } from './config.ts'
 import { BaselineDiffersError, configError, DbError, LiftoffError, MigrationError, notBaselinedError, validateError } from './errors.ts'
 import { activityTable, dialect, open, type Conn, type EngineName, type Held, type HistoryRow, type LockOptions } from './db.ts'
 import { run as git } from './git.ts'
-import { applyPlaceholders, compareVersions, holds, isFor, misnamedNote, parseExpression, parseVersion, scan, scanCallbacks, versionNote, type Callback, type Event, type Kind, type Script, type Version } from './migration.ts'
+import { applyPlaceholders, compareVersions, holds, isFor, misnamedNote, parseExpression, parseVersion, scan, scanCallbacks, versionKey, versionNote, type Callback, type Event, type Kind, type Script, type Version } from './migration.ts'
 import { ownTransaction, starts } from './sql.ts'
 
 export type State =
@@ -68,15 +68,14 @@ export function compute(scripts: Script[], allRows: HistoryRow[], env?: Target):
   const rows = current.filter((r) => r.type !== 'SCHEMA')
   // One effective row per version, in rank order. A later DELETE row (repair forgot a missing
   // script) or UNDO_SQL row (undo ran) retires the version.
-  const latest: [Version, HistoryRow][] = []
+  const latest = new Map<string, HistoryRow>()
   for (const r of rows.filter((r) => r.type !== 'BASELINE' && r.type !== 'SQL_BASELINE')) {
     const v = ver(r)
     if (!v) continue
-    const i = latest.findIndex(([lv]) => compareVersions(lv, v) === 0)
-    if (i >= 0) latest.splice(i, 1)
-    if (r.type !== 'DELETE' && r.type !== 'UNDO_SQL') latest.push([v, r])
+    latest.delete(versionKey(v))
+    if (r.type !== 'DELETE' && r.type !== 'UNDO_SQL') latest.set(versionKey(v), r)
   }
-  const applied = latest.map(([, r]) => r)
+  const applied = [...latest.values()]
   // BASELINE: `liftoff baseline` marked the database. SQL_BASELINE: a B script built it.
   const baselineRows = rows.filter((r) => r.type === 'BASELINE' || r.type === 'SQL_BASELINE')
   const max = (vs: (Version | undefined)[]) => vs.filter((v): v is Version => !!v).sort(compareVersions).at(-1)
@@ -99,7 +98,7 @@ export function compute(scripts: Script[], allRows: HistoryRow[], env?: Target):
   const versioned: [Version, MigrationInfo][] = []
   for (const s of scripts.filter((s) => s.kind === 'versioned')) {
     const v = s.version!
-    const row = applied.find((r) => compareVersions(ver(r), v) === 0 && ver(r))
+    const row = latest.get(versionKey(v))
     let state: State
     if (row) state = row.success ? 'applied' : 'failed'
     else if (baseline && compareVersions(v, baseline) <= 0) state = 'below_baseline'
@@ -122,12 +121,10 @@ export function compute(scripts: Script[], allRows: HistoryRow[], env?: Target):
     ])
   }
   for (const r of baselineRows) versioned.push([ver(r) ?? parseVersion('0')!, fromRow(r, 'baseline', 'baseline')])
-  const seen: Version[] = []
+  const files = new Set(scripts.filter((s) => s.kind === 'versioned').map((s) => versionKey(s.version!)))
   for (const r of [...applied].reverse()) {
     const v = ver(r)!
-    if (seen.some((x) => compareVersions(x, v) === 0)) continue
-    if (versioned.some(([sv, i]) => compareVersions(sv, v) === 0 && i.kind === 'versioned')) continue
-    seen.push(v)
+    if (files.has(versionKey(v))) continue
     // A baseline script at or above this version replaced its file (liftoff rebaseline): covered, not missing.
     const covered = !!baselineFile && compareVersions(v, baselineFile) <= 0
     const state: State = !r.success ? 'failed' : covered ? 'below_baseline' : !maxFile || compareVersions(v, maxFile) > 0 ? 'future' : 'missing'
@@ -138,8 +135,9 @@ export function compute(scripts: Script[], allRows: HistoryRow[], env?: Target):
   const out = versioned.map(([, i]) => i)
   const repeatableRows = rows.filter((r) => r.version === null)
   // The latest row per description; a DELETE row means repair forgot it.
+  const last = new Map(repeatableRows.map((r) => [r.description, r]))
   const lastFor = (d: string) => {
-    const r = repeatableRows.findLast((r) => r.description === d)
+    const r = last.get(d)
     return r && r.type !== 'DELETE' ? r : undefined
   }
   for (const s of scripts.filter((s) => s.kind === 'repeatable')) {
@@ -157,15 +155,9 @@ export function compute(scripts: Script[], allRows: HistoryRow[], env?: Target):
       ...marksOf(s),
     })
   }
-  const gone: HistoryRow[] = []
-  const seenDesc = new Set<string>()
-  for (const r of repeatableRows) {
-    if (seenDesc.has(r.description) || scripts.some((s) => s.kind === 'repeatable' && s.description === r.description)) continue
-    seenDesc.add(r.description)
-    // A forgotten (DELETE) repeatable has no last row and stays out of the list.
-    const last = lastFor(r.description)
-    if (last) gone.push(last)
-  }
+  const repeatables = new Set(scripts.filter((s) => s.kind === 'repeatable').map((s) => s.description))
+  // A forgotten (DELETE) repeatable stays out of the list.
+  const gone = [...last.values()].filter((r) => r.type !== 'DELETE' && !repeatables.has(r.description))
   gone.sort((a, b) => (a.description < b.description ? -1 : a.description > b.description ? 1 : 0))
   out.push(...gone.map((r) => fromRow(r, 'repeatable', 'missing')))
   return out

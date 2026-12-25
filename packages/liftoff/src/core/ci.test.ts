@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict'
+import * as fs from 'node:fs'
 import * as os from 'node:os'
 import { test } from 'node:test'
 import { DEFAULT_INSTALL, azurePipelines, fileFor, githubActions, workflow } from './ci.ts'
 import { Config, type Environment, type Role } from './config.ts'
+import { VERSION } from './version.ts'
 
 const env = (role: Role): Environment => ({ url: 'postgres://h/db', role, allow_clean: false, placeholders: {} })
 
@@ -53,6 +55,17 @@ test('pull requests: the schema model job (generate and check), deployments only
   assert.ok(gen.indexOf('liftoff renumber --after "origin/$BASE"') > gen.indexOf('liftoff generate --from model'), gen)
   assert.ok(gen.indexOf('liftoff renumber --after "origin/$BASE"') < gen.indexOf('git commit'), gen)
   assert.ok(gen.includes('token: ${{ secrets.LIFTOFF_PUSH_TOKEN || github.token }}') && gen.includes('LIFTOFF_PUSH_TOKEN (a fine-grained token'), gen)
+})
+
+test('the CLI is pinned to this version and checked; the token may only read', () => {
+  const { version } = JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { version: string }
+  const cfg = new Config(os.tmpdir(), { name: 'shop', engine: 'postgresql', migrations: 'migrations', schemas: ['public'], history_table: 'h', filters: [], lock: 'advisory', placeholders: {} }, new Map([['prod', env('prod')]]))
+  const o = { stages: ['prod'], branch: 'main', checks: false, install: DEFAULT_INSTALL }
+  assert.equal(VERSION, version)
+  for (const y of [githubActions(cfg, o), azurePipelines(cfg, o)]) {
+    assert.ok(y.includes(`/releases/download/v${version}/`) && y.includes('sha256sum --check') && !y.includes('releases/latest'), y)
+  }
+  assert.match(githubActions(cfg, o), /\npermissions:\n  contents: read\n(concurrency|jobs):/)
 })
 
 test('Azure Pipelines: checks on pull requests, stages in order with mapped secrets, the scratch database by docker run', () => {

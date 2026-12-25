@@ -5,6 +5,17 @@ workflow publishes that section as the release notes (the desktop app shows them
 What's new) and refuses a tag without one. Keep each list item on one line, and use only
 headings, list items and bold: the app shows nothing else.
 
+## 0.7.1
+
+### Security
+- **You can check what you download**: a release now has a SHA256SUMS file and signed build records (gh attestation verify), and cannot be changed once it is published.
+- **Pipelines written by liftoff ci install a fixed version of LiftOff and check it**, instead of whatever is the latest. Their GitHub token can only read, except in the jobs that need more. Write the file again to get this (liftoff ci --write --force).
+- **VS Code: liftoff.cliPath is now a setting of your computer.** A project's own settings can no longer choose which program runs. If you had it in a workspace, move it to your user settings.
+- **Updated packages** with security fixes, in the command-line program and in the tools that build the apps.
+
+### Fixed
+- **Projects with thousands of scripts are much faster**: working out the states of 8,000 scripts took over 6 seconds, and now takes less than a tenth of one.
+
 ## 0.7.0
 
 ### Changed

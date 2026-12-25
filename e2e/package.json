@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "test:ui": "playwright test --project=ui",
-    "test:app": "playwright test --project=app"
+    "test:app": "npm --prefix ../apps/desktop run build:electron && playwright test --project=app"
   },
   "devDependencies": {
     "@axe-core/playwright": "^4.14.0",

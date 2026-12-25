@@ -54,12 +54,23 @@ Invoke-WebRequest https://github.com/QuayCity/liftoff/releases/latest/download/l
 Check it:
 
 ```sh
-liftoff --version     # liftoff 0.5.1
+liftoff --version     # liftoff 0.7.1
 liftoff --help        # the rocket and every command
 ```
 
 On macOS, a downloaded program may be blocked the first time. Allow it under **System Settings >
 Privacy & Security**, or run `xattr -d com.apple.quarantine liftoff`.
+
+### Checking a download
+
+From 0.7.1, every release has a file `SHA256SUMS` with the checksums of its files, and GitHub keeps a
+signed record that the release workflow of this repository built them. A published release cannot be
+changed afterwards.
+
+```sh
+sha256sum --check --ignore-missing SHA256SUMS                 # in the folder with both files
+gh attestation verify liftoff-linux-x64 --repo QuayCity/liftoff   # with the GitHub CLI
+```
 
 ## The VS Code extension
 

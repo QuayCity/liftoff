@@ -93,7 +93,7 @@ test('F04-H1 run pending on test: Postgres gets the table and the history row', 
   expect(psql('shop_test', "select to_regclass('public.orders') is not null")).toBe('t')
 })
 
-test('F01-E4 editing an environment keeps ${env.X} in its URL, its password, and where it is stored', async () => {
+test('F01-E4 editing an environment keeps ${env.X} in its URL and where it is stored; a password in the URL moves out of liftoff.toml', async () => {
   await details('test').getByRole('button', { name: 'Edit test' }).click()
   const dialog = page.getByRole('dialog', { name: 'Edit test' })
   await expect(dialog.getByLabel('Connection URL')).toHaveValue(/\$\{env\.LO_E2E_TEST_DB\}$/)
@@ -104,9 +104,9 @@ test('F01-E4 editing an environment keeps ${env.X} in its URL, its password, and
   await dialog.getByRole('button', { name: 'Save' }).click()
   await expect(dialog).toBeHidden()
   const toml = fs.readFileSync(path.join(project, 'liftoff.toml'), 'utf8')
-  expect(toml).toContain(`url = "${base}/\${env.LO_E2E_TEST_DB}"`)
+  expect(toml).toContain(`url = "${base!.replace(/:[^:@/]*@/, '@')}/\${env.LO_E2E_TEST_DB}"`)
   const user = path.join(project, 'liftoff.user.toml')
-  expect(fs.existsSync(user) ? fs.readFileSync(user, 'utf8') : '').not.toContain('[environments.test]')
+  expect(fs.existsSync(user) ? fs.readFileSync(user, 'utf8') : '').not.toContain('url =')
   await expect(column('test').getByText('Connected')).toBeVisible()
 })
 

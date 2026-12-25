@@ -11,6 +11,7 @@ Every command and option, as `liftoff <command> --help` prints them. This page i
 | `-e, --environment <NAME>` | the environment to work on |
 | `--output-type <TYPE>` | `text` (default) or `json`: one JSON object on stdout, progress on stderr |
 | `--placeholder <NAME=VALUE>` | a value for `${NAME}` in the scripts, for this run; repeatable |
+| `--lock-timeout <SECONDS>` | give up (exit 16) when another run still holds the lock on the database after this many seconds; without it, wait |
 | `-h, --help` | the command's help |
 | `-V, --version` | the program's version |
 
@@ -46,7 +47,6 @@ Options:
       --role <NAME=ROLE>             With --from-flyway: the role for an environment, e.g. live=prod (repeatable)
       --preview                      With --from-flyway: show what would be converted, and write nothing
       --sample                       Start from a small sample shop project (an empty folder only)
-      --lock-timeout <SECONDS>       Give up (exit 16) when another run still holds the lock on the database after this many seconds; without it, wait
 ```
 
 ### settings
@@ -58,7 +58,6 @@ Usage: liftoff settings [OPTIONS]
 
 Options:
       --save                         Read {"project": {...}, "environments": [...], "remove": [...]} from stdin and save it; passwords go to the keychain or liftoff.user.toml
-      --lock-timeout <SECONDS>       Give up (exit 16) when another run still holds the lock on the database after this many seconds; without it, wait
 ```
 
 ### project
@@ -67,9 +66,6 @@ Show the project and its environments: name, role and engine (no connection deta
 
 ```
 Usage: liftoff project [OPTIONS]
-
-Options:
-      --lock-timeout <SECONDS>       Give up (exit 16) when another run still holds the lock on the database after this many seconds; without it, wait
 ```
 
 ### test-connection
@@ -78,9 +74,6 @@ Check that an environment is reachable
 
 ```
 Usage: liftoff test-connection [OPTIONS]
-
-Options:
-      --lock-timeout <SECONDS>       Give up (exit 16) when another run still holds the lock on the database after this many seconds; without it, wait
 ```
 
 ### create-scratch
@@ -93,7 +86,6 @@ Usage: liftoff create-scratch [OPTIONS]
 Options:
       --from <FROM>                  Dev environment (default: the first with role "dev")
       --name <NAME>                  Name for the new environment [default: scratch]
-      --lock-timeout <SECONDS>       Give up (exit 16) when another run still holds the lock on the database after this many seconds; without it, wait
 ```
 
 ## Writing migrations
@@ -109,7 +101,6 @@ Options:
       --from <FROM>                  dev (the dev database) or model (the schema-model folder; no dev database needed) [default: dev]
       --source <SOURCE>              Dev environment (default: the first with role "dev")
       --scratch <SCRATCH>            Scratch environment rebuilt for the comparison (default: the first with role "scratch")
-      --lock-timeout <SECONDS>       Give up (exit 16) when another run still holds the lock on the database after this many seconds; without it, wait
 ```
 
 ### generate
@@ -128,7 +119,6 @@ Options:
       --dry-run                      Print the script instead of writing it
       --record-on-dev                Also record the new script as applied on the dev database, which has the change (from model: when dev has it, checked)
       --undo                         Also write the matching undo script (U…)
-      --lock-timeout <SECONDS>       Give up (exit 16) when another run still holds the lock on the database after this many seconds; without it, wait
 ```
 
 ### add
@@ -142,7 +132,6 @@ Options:
       --description <DESCRIPTION>    What the script does (required)
       --repeatable                   A repeatable script (R__), run again whenever it changes
       --from-file <FILE>             Read the SQL from this file instead of starting empty
-      --lock-timeout <SECONDS>       Give up (exit 16) when another run still holds the lock on the database after this many seconds; without it, wait
 ```
 
 ### capture
@@ -156,7 +145,6 @@ Options:
       --description <DESCRIPTION>    Description in the file name [default: existing schema]
       --dry-run                      Print the script instead of writing it
       --as-baseline-script           Write a baseline script (B…) that empty databases start from, instead of a V script
-      --lock-timeout <SECONDS>       Give up (exit 16) when another run still holds the lock on the database after this many seconds; without it, wait
 ```
 
 ### model
@@ -172,7 +160,6 @@ Options:
       --path <FILE>                  Only this object file, e.g. tables/public.orders.sql (repeatable)
       --check                        Check the schema model builds (on the scratch database); exits 12 naming each file that does not
       --scratch <SCRATCH>            Scratch environment for --check (default: the first with role "scratch")
-      --lock-timeout <SECONDS>       Give up (exit 16) when another run still holds the lock on the database after this many seconds; without it, wait
 ```
 
 ### lint
@@ -188,7 +175,6 @@ Options:
       --report <FILE>                Also write a self-contained HTML report to this file
       --sarif <FILE>                 Also write the findings as SARIF to this file, for code scanning (GitHub shows them on the pull request)
       --list                         List the rules with the severity each runs at, and stop
-      --lock-timeout <SECONDS>       Give up (exit 16) when another run still holds the lock on the database after this many seconds; without it, wait
 ```
 
 ## Deploying
@@ -199,9 +185,6 @@ List every migration and its state on the environment
 
 ```
 Usage: liftoff info [OPTIONS]
-
-Options:
-      --lock-timeout <SECONDS>       Give up (exit 16) when another run still holds the lock on the database after this many seconds; without it, wait
 ```
 
 ### activity
@@ -213,7 +196,6 @@ Usage: liftoff activity [OPTIONS]
 
 Options:
       --limit <N>                    How many runs to show [default: 20]
-      --lock-timeout <SECONDS>       Give up (exit 16) when another run still holds the lock on the database after this many seconds; without it, wait
 ```
 
 ### migrate
@@ -233,7 +215,6 @@ Options:
       --allow-non-empty              Run every script on a database that has tables but no history (normally refused)
       --rerun-repeatables            Also re-run repeatable scripts that have not changed
       --topic <EXPRESSION>           Run only the pending scripts whose -- liftoff:topic words match, e.g. 'JIRA-12' or 'billing and not experimental'
-      --lock-timeout <SECONDS>       Give up (exit 16) when another run still holds the lock on the database after this many seconds; without it, wait
 ```
 
 ### check
@@ -252,7 +233,6 @@ Options:
       --report <FILE>                Also write a self-contained HTML report to this file
       --sarif <FILE>                 Also write the rule findings as SARIF to this file, for code scanning
       --model                        Instead: fail (exit 14) when the schema model has changes no migration script makes; for pull requests
-      --lock-timeout <SECONDS>       Give up (exit 16) when another run still holds the lock on the database after this many seconds; without it, wait
 ```
 
 ### validate
@@ -261,9 +241,6 @@ Check applied scripts against the files: failures, edits, missing files, out-of-
 
 ```
 Usage: liftoff validate [OPTIONS]
-
-Options:
-      --lock-timeout <SECONDS>       Give up (exit 16) when another run still holds the lock on the database after this many seconds; without it, wait
 ```
 
 ### repair
@@ -272,9 +249,6 @@ Remove failed runs, accept edited scripts, forget scripts whose files were delet
 
 ```
 Usage: liftoff repair [OPTIONS]
-
-Options:
-      --lock-timeout <SECONDS>       Give up (exit 16) when another run still holds the lock on the database after this many seconds; without it, wait
 ```
 
 ### undo
@@ -283,9 +257,6 @@ Undo the latest applied migration with its U script
 
 ```
 Usage: liftoff undo [OPTIONS]
-
-Options:
-      --lock-timeout <SECONDS>       Give up (exit 16) when another run still holds the lock on the database after this many seconds; without it, wait
 ```
 
 ### mark-applied
@@ -297,9 +268,6 @@ Usage: liftoff mark-applied [OPTIONS] <SCRIPT>
 
 Arguments:
   <SCRIPT>  File name in the migrations folder, e.g. V3__add_customers.sql
-
-Options:
-      --lock-timeout <SECONDS>       Give up (exit 16) when another run still holds the lock on the database after this many seconds; without it, wait
 ```
 
 ### baseline
@@ -312,7 +280,6 @@ Usage: liftoff baseline [OPTIONS]
 Options:
       --version <VERSION>            The version the database is at [default: 1]
       --description <DESCRIPTION>    A note for the history table [default: baseline]
-      --lock-timeout <SECONDS>       Give up (exit 16) when another run still holds the lock on the database after this many seconds; without it, wait
 ```
 
 ### clean
@@ -321,9 +288,6 @@ Erase every object in the project's schemas (only where allow_clean = true, or a
 
 ```
 Usage: liftoff clean [OPTIONS]
-
-Options:
-      --lock-timeout <SECONDS>       Give up (exit 16) when another run still holds the lock on the database after this many seconds; without it, wait
 ```
 
 ## Existing databases and baselines
@@ -338,7 +302,6 @@ Usage: liftoff adopt [OPTIONS]
 Options:
       --description <DESCRIPTION>    Description in the file name [default: existing schema]
       --scratch <SCRATCH>            Scratch environment to check the capture on (default: the one with role "scratch")
-      --lock-timeout <SECONDS>       Give up (exit 16) when another run still holds the lock on the database after this many seconds; without it, wait
 ```
 
 ### squash
@@ -353,7 +316,6 @@ Options:
       --description <DESCRIPTION>    Description in the file name [default: squashed]
       --scratch <SCRATCH>            Scratch environment to build in (default: the first with role "scratch")
       --dry-run                      Print the script instead of writing it
-      --lock-timeout <SECONDS>       Give up (exit 16) when another run still holds the lock on the database after this many seconds; without it, wait
 ```
 
 ### rebaseline
@@ -369,7 +331,6 @@ Options:
       --scratch <SCRATCH>            Scratch environment to build and check it in (default: the first with role "scratch")
       --archive <FOLDER>             Move the old scripts to this folder instead of deleting them (deleting needs them committed to git)
       --restart                      Start the numbering again: B0001 replaces every script; databases that ran them are checked against it on their next migrate
-      --lock-timeout <SECONDS>       Give up (exit 16) when another run still holds the lock on the database after this many seconds; without it, wait
 ```
 
 ## Compare
@@ -391,7 +352,6 @@ Options:
       --undo                         With --migration: also write the undo script
       --apply                        Run the differences on the target database now (outside its migration history)
       --confirm-production           Needed with --apply when the target is a production environment
-      --lock-timeout <SECONDS>       Give up (exit 16) when another run still holds the lock on the database after this many seconds; without it, wait
 ```
 
 ### snapshot
@@ -405,7 +365,6 @@ Options:
       --of <SIDE>                    What to save: an environment, a database URL, model or migrations
       --out <FILE>                   The file to write (default: snapshots/<side>-<date>.json)
       --scratch <SCRATCH>            Scratch environment, for model or migrations
-      --lock-timeout <SECONDS>       Give up (exit 16) when another run still holds the lock on the database after this many seconds; without it, wait
 ```
 
 ### data-compare
@@ -431,7 +390,6 @@ Options:
       --no-delete                    Leave out rows only in the target
       --save-diff <FILE>             Also save the differing keys to this file, for --from-diff
       --from-diff <FILE>             Compare nothing: use the differences saved with --save-diff (for --rows, --script, --apply)
-      --lock-timeout <SECONDS>       Give up (exit 16) when another run still holds the lock on the database after this many seconds; without it, wait
 ```
 
 ## Teams and pipelines
@@ -446,7 +404,6 @@ Usage: liftoff renumber [OPTIONS]
 Options:
       --after <REF>                  The branch the new scripts must come after, e.g. origin/main
       --check                        Change nothing; fail (exit 12) when a new script is not numbered after REF
-      --lock-timeout <SECONDS>       Give up (exit 16) when another run still holds the lock on the database after this many seconds; without it, wait
 ```
 
 ### ci
@@ -462,10 +419,9 @@ Options:
       --branch <BRANCH>              The branch whose pushes deploy [default: main]
       --no-checks                    Leave out validate and the drift check
       --model <MODEL>                Pull requests and the schema model: off, check (fail when a model change has no migration script) or generate (write it and commit it to the pull request) [default: off]
-      --install <INSTALL>            Command that installs liftoff on the runner [default: curl -fsSL -o liftoff https://github.com/QuayCity/liftoff/releases/latest/download/liftoff-linux-x64 && sudo install -m 755 liftoff /usr/local/bin/liftoff]
+      --install <INSTALL>            Command that installs liftoff on the runner [default: (cd "$(mktemp -d)" && curl -fsSLO https://github.com/QuayCity/liftoff/releases/download/v<this version>/liftoff-linux-x64 && curl -fsSLO https://github.com/QuayCity/liftoff/releases/download/v<this version>/SHA256SUMS && sha256sum --check --ignore-missing SHA256SUMS && sudo install -m 755 liftoff-linux-x64 /usr/local/bin/liftoff)]
       --write                        Write .github/workflows/liftoff.yml or azure-pipelines.yml (otherwise print it)
       --force                        Replace an existing workflow file
-      --lock-timeout <SECONDS>       Give up (exit 16) when another run still holds the lock on the database after this many seconds; without it, wait
 ```
 
 ## Flyway
@@ -480,5 +436,4 @@ Usage: liftoff import-flyway-history [OPTIONS]
 Options:
       --table <TABLE>                Flyway's history table [default: flyway_schema_history]
       --accept-edited                Import even if applied scripts changed since they ran (stores the current files' checksums)
-      --lock-timeout <SECONDS>       Give up (exit 16) when another run still holds the lock on the database after this many seconds; without it, wait
 ```
