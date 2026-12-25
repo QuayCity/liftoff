@@ -11,6 +11,9 @@ import * as path from 'node:path'
 import { Config, init, saveEnvironment, type Environment, type Role } from '../src/core/config.ts'
 import { open } from '../src/core/db.ts'
 
+// Test environments stay out of this computer's keychain.
+process.env.LIFTOFF_NO_KEYRING ??= '1'
+
 export function project(engine: 'postgresql' | 'sqlserver' | 'mysql' | 'oracle' | 'sqlite', envs: [name: string, url: string, role: Role, extra?: Partial<Environment>][]) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lo-it-'))
   init(dir, 'shop', engine)

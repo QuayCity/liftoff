@@ -59,6 +59,7 @@ dry run; its HTML report (`--report`) has a Rules section.
 | `grant-option` | warn | `WITH GRANT OPTION` |
 | `users-and-roles` | warn | creating, changing or dropping users, logins and roles (also `sp_addrolemember` and the like) |
 | `use-database` | warn | `USE` (SQL Server, MySQL): the rest of the script runs in another database |
+| `own-transaction` | warn | `COMMIT` or `ROLLBACK` (on MySQL also `START TRANSACTION`) in a script that LiftOff runs in a transaction: a failure can then leave part of it behind; procedure, function and trigger bodies are left alone, and so is a `COMMIT` with a `BEGIN TRANSACTION` of its own on SQL Server |
 | `sensitive-columns` | info | column names that suggest personal or financial data: ssn, passport, iban, bank account, card number, cvv, tax id, national id, date of birth |
 | `table-names` | off | new table names that do not match a pattern you set |
 | `column-names` | off | new column names that do not match a pattern you set |

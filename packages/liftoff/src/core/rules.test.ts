@@ -218,3 +218,18 @@ test('saveRules writes only what differs from the defaults, keeps the rest of li
   saveRules(dir, NO_RULES)
   assert.doesNotMatch(fs.readFileSync(path.join(dir, 'liftoff.toml'), 'utf8'), /rules/)
 })
+
+test('own-transaction: COMMIT and ROLLBACK in a script LiftOff runs in a transaction, not in routine bodies', () => {
+  const found = (sql: string, engine: Engine = 'postgresql') => run(sql, engine).filter((f) => f.startsWith('own-transaction'))
+  assert.deepEqual(found('BEGIN;\nINSERT INTO t VALUES (1);\nCOMMIT;\nROLLBACK;'), ['own-transaction:3', 'own-transaction:4'])
+  assert.deepEqual(found('SAVEPOINT a;\nROLLBACK TO SAVEPOINT a;\nCREATE TEMP TABLE x (id int) ON COMMIT DROP;\n-- COMMIT;'), [])
+  assert.deepEqual(found('CREATE PROCEDURE p() LANGUAGE plpgsql AS $$ BEGIN COMMIT; END $$;'), [])
+  // SQL Server: COMMIT ends LiftOff's transaction only without a BEGIN TRANSACTION of its own
+  assert.deepEqual(found('BEGIN TRAN\nUPDATE t SET a = 1 WHERE b = 2\nCOMMIT TRAN', 'sqlserver'), [])
+  assert.deepEqual(found('INSERT INTO t VALUES (1)\nCOMMIT\nINSERT INTO t VALUES (2)', 'sqlserver'), ['own-transaction:2'])
+  assert.deepEqual(found('CREATE PROCEDURE p AS\nBEGIN\n  COMMIT\nEND\nGO\nCOMMIT', 'sqlserver'), ['own-transaction:6'])
+  assert.deepEqual(found('START TRANSACTION;\nINSERT INTO t VALUES (1);\nCOMMIT;', 'mysql'), ['own-transaction:1', 'own-transaction:3'])
+  assert.deepEqual(found('INSERT INTO t VALUES (1);\nCOMMIT;', 'oracle'), ['own-transaction:2'])
+  assert.deepEqual(found('CREATE TRIGGER tr AFTER INSERT ON t BEGIN UPDATE t SET a = CASE WHEN a = 1 THEN 2 END WHERE b = 1; END;\nCOMMIT;', 'sqlite'), ['own-transaction:2'])
+  assert.deepEqual(found('CREATE INDEX CONCURRENTLY i ON t (a);\nBEGIN;\nCOMMIT;'), [], 'runs outside a transaction: it may have its own')
+})

@@ -73,6 +73,14 @@ test('the runner on MySQL', { skip: !base && 'set LIFTOFF_TEST_MYSQL' }, async (
   assert.ok(!(await succeeds(cfg, 'test', "select 1 from orders where note = 'kept?' having count(*) > 0 into @x; signal sqlstate '45000' set message_text = 'kept'")))
   p.remove('V5__bad.sql')
 
+  // Its own COMMIT before the failure: what it committed stays, so it is recorded as failed.
+  p.write('V5__own.sql', "insert into orders (note) values ('own');\ncommit;\ninsert into no_such_table values (1);\n")
+  await assert.rejects(runner.migrate(cfg, 'test'), /no_such_table/)
+  assert.equal((await runner.info(cfg, 'test')).find((i) => i.script === 'V5__own.sql')?.state, 'failed')
+  await runner.repair(cfg, 'test')
+  p.remove('V5__own.sql')
+  await sql(cfg, 'test', "delete from orders where note = 'own'")
+
   // DDL that fails part-way: recorded as failed, repair clears it.
   p.write('V5__ddl.sql', 'create table extra (id int);\nalter table no_such_table add column x int;\n')
   await assert.rejects(runner.migrate(cfg, 'test'))

@@ -122,6 +122,7 @@ export class Liftoff implements vscode.TreeDataProvider<Item> {
       try {
         this.project = await this.run<Project>(['project'])
         void vscode.commands.executeCommand('setContext', 'liftoff.noScripts', this.project.has_scripts === false)
+        if (this.project.misnamed) void vscode.window.showWarningMessage(`LiftOff: ${this.project.misnamed}`)
         // Near V9999: say so once per load, with the way out.
         for (const note of this.project.notes ?? []) {
           void vscode.window.showWarningMessage(`LiftOff: ${note}`, 'Rebaseline…').then((c) => {

@@ -39,3 +39,10 @@ test('F18-H3 near V9999: the Scripts screen says so, and the rebaseline starts t
   await dialog.getByRole('button', { name: 'Rebaseline' }).click()
   await expect(page.getByText(/^Wrote B0001__baseline\.sql; \d+ old scripts deleted/).first()).toBeVisible()
 })
+
+test('SQL files that never run are named on the Scripts screen, apart from the rebaseline note', async ({ page }) => {
+  await page.goto('/?open=1&ws=Scripts&misnamed')
+  await expect(page.getByText('SQL files that never run')).toBeVisible()
+  await expect(page.getByText(/V3_typo\.sql/)).toBeVisible()
+  await expect(page.getByText('Time for a rebaseline')).toHaveCount(0)
+})

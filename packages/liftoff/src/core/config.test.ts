@@ -2,8 +2,10 @@ import assert from 'node:assert/strict'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
+import { createRequire } from 'node:module'
 import { test } from 'node:test'
-import { applyEnvVars, compares, Config, glob, init, interpolate, orderEnvironments, PROJECT_FILE, readSettings, redactUrl, saveEnvironment, saveSettings, USER_FILE, type Environment, type Project } from './config.ts'
+import { applyEnvVars, compares, Config, glob, init, interpolate, orderEnvironments, PROJECT_FILE, readSettings, redactUrl, saveEnvironment, saveSettings, serverOf, splitPassword, USER_FILE, type Environment, type Project } from './config.ts'
+import { open } from './db.ts'
 import { keychainDelete } from './keychain.ts'
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'lo-cfg-'))
@@ -86,7 +88,24 @@ test('keychain round trip', { skip: !process.env.LIFTOFF_TEST_KEYCHAIN && 'write
   assert.equal(saveEnvironment(dir, 'dev', env, false, true), 'keychain')
   assert.ok(!fs.readFileSync(path.join(dir, USER_FILE), 'utf8').includes('kc-secret'), 'password must not touch disk')
   assert.equal(Config.load(dir).env('dev').password, 'kc-secret')
-  keychainDelete(dir, 'dev')
+  const user = path.join(dir, USER_FILE)
+  const point = (url: string) => fs.writeFileSync(user, fs.readFileSync(user, 'utf8').replace(/url = .*/, `url = "${url}"`))
+  try {
+    point('postgres://elsewhere/db')
+    assert.equal(Config.load(dir).env('dev').password, undefined, 'another server')
+    assert.equal(Config.load(dir).env('dev').savedFor, 'h:5432/db')
+    point('postgres://h/db')
+    assert.equal(Config.load(dir).env('dev').password, 'kc-secret')
+    // Stored by a version that did not note the server: it gets the one it is first used for.
+    keychainDelete(dir, 'dev')
+    const { Entry } = createRequire(import.meta.url)('@napi-rs/keyring')
+    new Entry('liftoff', `${fs.realpathSync.native(dir)}#dev`).setPassword('older')
+    assert.equal(Config.load(dir).env('dev').password, 'older')
+    point('postgres://elsewhere/db')
+    assert.equal(Config.load(dir).env('dev').password, undefined)
+  } finally {
+    keychainDelete(dir, 'dev')
+  }
 })
 
 test('BUG-009: a placeholder whose environment variable is not set is an error, not literal text', () => {
@@ -101,6 +120,79 @@ test('redactUrl takes passwords out of both URL styles', () => {
   assert.equal(redactUrl('postgres://app:s3cret@db:5432/shop'), 'postgres://app@db:5432/shop')
   assert.equal(redactUrl('sqlserver://db:1433;databaseName=shop;user=sa;Password=x;encrypt=true'), 'sqlserver://db:1433;databaseName=shop;user=sa;encrypt=true')
   assert.equal(redactUrl('postgres://db/shop'), 'postgres://db/shop')
+})
+
+test('splitPassword reads the password out of every URL form, and leaves the rest as it is', () => {
+  const split = (url: string) => Object.values(splitPassword(url))
+  assert.deepEqual(split('postgres://app:s%403cret@db/shop?sslmode=require'), ['postgres://app@db/shop?sslmode=require', 's@3cret'])
+  assert.deepEqual(split('postgres://app@db/shop?password=a%26b&sslmode=require'), ['postgres://app@db/shop?sslmode=require', 'a&b'])
+  assert.deepEqual(split("host=db password='a b' dbname=shop"), ['host=db dbname=shop', 'a b'])
+  assert.deepEqual(split('mysql://app:pw@db:3306/shop?password=wins'), ['mysql://app@db:3306/shop', 'wins'])
+  assert.deepEqual(split('sqlserver://db;user=me@corp.example; Password = p@w:1 ;encrypt=true'), ['sqlserver://db;user=me@corp.example;encrypt=true', 'p@w:1'])
+  assert.deepEqual(split('oracle://app:pw@db:1521/SVC'), ['oracle://app@db:1521/SVC', 'pw'])
+  assert.deepEqual(split('jdbc:oracle:thin:app/pw@//db:1521/SVC'), ['jdbc:oracle:thin:app@//db:1521/SVC', 'pw'])
+  for (const url of ['postgres://db:5432/shop?application_name=a@b', 'postgres://[::1]:5432/shop?application_name=a@b', 'sqlite:C:/data/a@b.db', 'sqlserver://db:1433;user=me@corp.example']) {
+    assert.deepEqual(splitPassword(url), { url }, url)
+  }
+})
+
+test('serverOf: the same server and database in other words, and what counts as another one', () => {
+  assert.equal(serverOf('postgresql://me:pw@DB/shop?sslmode=require'), serverOf('postgres://you@db:5432/shop'))
+  assert.notEqual(serverOf('postgres://db/shop'), serverOf('postgres://db/shop?host=elsewhere'))
+  assert.notEqual(serverOf('postgres://db/shop'), serverOf('postgres://db/other'))
+  assert.equal(serverOf('sqlserver://db:1433;databaseName=shop;user=sa;password=x'), serverOf('sqlserver://DB:1433;encrypt=true;databaseName=shop'))
+  assert.notEqual(serverOf('sqlserver://db;databaseName=shop'), serverOf('sqlserver://db;databaseName=shop;portNumber=99'))
+})
+
+test('a password inside the URL of a saved environment goes where a typed one goes', () => {
+  for (const [engine, url] of [
+    ['postgresql', 'postgres://app:s3cret@db/shop'],
+    ['mysql', 'mysql://app@db/shop?password=s3cret'],
+    ['sqlserver', 'sqlserver://db;databaseName=shop;user=sa;password=s3cret'],
+    ['oracle', 'oracle://app:s3cret@db/SVC'],
+  ]) {
+    const dir = tmp()
+    init(dir, 'shop', engine)
+    assert.equal(saveEnvironment(dir, 'test', { url, role: 'test', allow_clean: false, placeholders: {} }, true, false), 'user_file')
+    assert.ok(!fs.readFileSync(path.join(dir, PROJECT_FILE), 'utf8').includes('s3cret'), engine)
+    assert.equal(Config.load(dir).env('test').password, 's3cret', engine)
+  }
+  const dir = tmp()
+  init(dir, 'shop', 'postgresql')
+  saveEnvironment(dir, 'test', { url: 'postgres://app:${env.PW}@db/shop', role: 'test', allow_clean: false, placeholders: {} }, true, false)
+  assert.ok(fs.readFileSync(path.join(dir, PROJECT_FILE), 'utf8').includes('postgres://app:${env.PW}@db/shop'), 'a reference is not a password')
+})
+
+test('a stored password is used only for the server it was entered for', async () => {
+  const dir = tmp()
+  init(dir, 'shop', 'postgresql')
+  const save = (url: string, password?: string) => saveSettings(dir, { environments: [{ name: 'test', url, password, role: 'test', allow_clean: false, shared: true }] }, false)
+  save('postgres://app@127.0.0.1:1/shop', 's3cret')
+  const project = path.join(dir, PROJECT_FILE)
+  const edit = (from: string, to: string) => fs.writeFileSync(project, fs.readFileSync(project, 'utf8').replace(from, to))
+
+  // liftoff.toml names another server (a pull, say): not used, and the error says so.
+  edit('127.0.0.1:1/shop', '127.0.0.1:2/shop')
+  assert.equal(Config.load(dir).env('test').password, undefined)
+  assert.equal(readSettings(dir).environments[0].has_password, false)
+  await assert.rejects(open('test', Config.load(dir).env('test')), /saved password is for 127\.0\.0\.1:1\/shop.*enter it again/s)
+  process.env.LIFTOFF_ENV_TEST_PASSWORD = 'from-variable'
+  try {
+    assert.equal(Config.load(dir).env('test').password, 'from-variable')
+  } finally {
+    delete process.env.LIFTOFF_ENV_TEST_PASSWORD
+  }
+  // Another option on the same server is no reason to ask again.
+  edit('127.0.0.1:2/shop', '127.0.0.1:1/shop?sslmode=disable')
+  assert.equal(Config.load(dir).env('test').password, 's3cret')
+
+  // Changed in an editor: kept for the same server, not carried to another.
+  save('postgres://app@127.0.0.1:1/shop')
+  assert.equal(Config.load(dir).env('test').password, 's3cret')
+  save('postgres://app@127.0.0.1:3/shop')
+  assert.equal(Config.load(dir).env('test').password, undefined)
+  save('postgres://app@127.0.0.1:3/shop', 'new')
+  assert.equal(Config.load(dir).env('test').password, 'new')
 })
 
 test('settings: read as written, saved without losing variables, passwords or the file they live in', () => {
@@ -124,11 +216,12 @@ test('settings: read as written, saved without losing variables, passwords or th
     // Saving them back unchanged keeps everything.
     saveSettings(dir, { environments: s.environments.map((e) => ({ ...e })) }, false)
     const project = fs.readFileSync(path.join(dir, PROJECT_FILE), 'utf8')
-    assert.ok(project.includes('postgres://app:inline@${env.LO_DB_HOST}/shop'), project)
+    // The password that was in the shared file's URL moves out of it.
+    assert.ok(project.includes('postgres://app@${env.LO_DB_HOST}/shop') && !project.includes('inline'), project)
     assert.ok(!project.includes('in-user-file') && !project.includes('mine'), project)
     const cfg = Config.load(dir)
     assert.equal(cfg.env('prod').password, 'in-user-file')
-    assert.equal(cfg.env('test').url, 'postgres://app:inline@expanded-host/shop')
+    assert.deepEqual([cfg.env('test').url, cfg.env('test').password], ['postgres://app@expanded-host/shop', 'inline'])
 
     // Project fields change; the engine does not.
     saveSettings(dir, { project: { name: 'shop2', schemas: ['public', 'sales'], lock: 'table', engine: 'sqlserver' } as never }, false)

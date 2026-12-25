@@ -3,7 +3,7 @@
 // (runner.ts) has no engine-specific code. ENGINES lists them; engines.ts has their schema diffs.
 
 import type { Environment, LockMode } from './config.ts'
-import { configError, connectError } from './errors.ts'
+import { configError, connectError, LiftoffError } from './errors.ts'
 import { mysqlNeedsNoTransaction, needsNoTransaction, oracleNeedsNoTransaction, sqliteNeedsNoTransaction, tsqlNeedsNoTransaction } from './migration.ts'
 
 /** As liftoff.toml names it (`engine = "postgresql"`). */
@@ -228,7 +228,12 @@ export function checkVars(envName: string, env: Environment): void {
 /** Opens a connection to an environment, on the engine its URL names. */
 export async function open(envName: string, env: Environment): Promise<Conn> {
   checkVars(envName, env)
-  return engineForUrl(env.url).open(envName, env)
+  try {
+    return await engineForUrl(env.url).open(envName, env)
+  } catch (e) {
+    if (env.savedFor === undefined || !(e instanceof LiftoffError) || e.code !== 'LIFTOFF_CONNECT') throw e
+    throw new LiftoffError(e.code, e.exitCode, `${e.message}\nThe saved password is for ${env.savedFor}, so it was not used: enter it again for this server in the desktop app, the VS Code settings or liftoff.user.toml`)
+  }
 }
 
 /** Runs `work` on a fresh connection and always closes it. */

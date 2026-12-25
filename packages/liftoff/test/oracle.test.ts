@@ -80,6 +80,14 @@ test('the runner on Oracle', { skip: !admin && 'set LIFTOFF_TEST_ORACLE' }, asyn
   assert.ok(await succeeds(cfg, 'test', "declare n number; begin select count(*) into n from orders where note = 'kept?'; if n > 0 then raise_application_error(-20000, 'kept'); end if; end;\n/"))
   p.remove('V4__bad.sql')
 
+  // Its own COMMIT before the failure: what it committed stays, so it is recorded as failed.
+  p.write('V4__own.sql', "insert into orders (note) values ('own');\ncommit;\ninsert into no_such_table values (1);\n")
+  await assert.rejects(runner.migrate(cfg, 'test'), /ORA-00942/)
+  assert.equal((await runner.info(cfg, 'test')).find((i) => i.script === 'V4__own.sql')?.state, 'failed')
+  await runner.repair(cfg, 'test')
+  p.remove('V4__own.sql')
+  await sql(cfg, 'test', "delete from orders where note = 'own'")
+
   // PL/SQL that does not compile fails with its errors; repair clears the failure.
   p.write('V4__broken.sql', 'create or replace procedure broken is begin no_such_thing; end;\n/\n')
   await assert.rejects(runner.migrate(cfg, 'test'), /PLS-00201/)

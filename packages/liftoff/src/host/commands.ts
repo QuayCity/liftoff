@@ -11,13 +11,13 @@ import * as compare from '../core/compare.ts'
 import { DataSession } from '../core/datacompare.ts'
 import { rebaseline } from '../core/rebaseline.ts'
 import { adopt } from '../core/adopt.ts'
-import { Config, init, interpolate, orderEnvironments, PROJECT_FILE, readSettings, redactUrl, saveProject, saveRules, saveSettings, type Environment, type Project, type Role } from '../core/config.ts'
+import { Config, init, interpolate, orderEnvironments, PROJECT_FILE, readSettings, redactUrl, saveProject, saveRules, saveSettings, serverOf, type Environment, type Project, type Role } from '../core/config.ts'
 import { open } from '../core/db.ts'
 import * as diff from '../core/diff.ts'
 import { configError, LiftoffError } from '../core/errors.ts'
 import * as flyway from '../core/flyway.ts'
 import * as git from '../core/git.ts'
-import { scan, versionNote } from '../core/migration.ts'
+import { misnamedNote, scan, versionNote } from '../core/migration.ts'
 import * as model from '../core/model.ts'
 import * as rules from '../core/rules.ts'
 import * as runner from '../core/runner.ts'
@@ -46,6 +46,8 @@ function view(cfg: Config) {
     has_scripts: scripts.some((x) => x.kind === 'versioned' || x.kind === 'baseline'),
     /** e.g. the numbering nearing 9999 */
     notes: [versionNote(scripts)].filter((n): n is string => !!n),
+    /** SQL files in the migrations folder that never run, by their names */
+    misnamed: misnamedNote(cfg.migrationsDir()) ?? null,
     root: cfg.root,
     name: cfg.project.name,
     engine: cfg.project.engine,
@@ -110,7 +112,8 @@ function envFromInput(e: Record<string, unknown>): Environment {
 
 /**
  * What the dialog's Test connects to. Editing a saved environment: an unchanged URL is the saved
- * one (with its password and variables), and an empty password field means the saved password.
+ * one (with its password and variables), and an empty password field means the saved password, when
+ * the URL still names the server it was entered for.
  */
 function draftToTest(root: string, name: string | undefined, typed: Environment): Environment {
   const env = { ...typed }
@@ -119,7 +122,11 @@ function draftToTest(root: string, name: string | undefined, typed: Environment)
     const saved = cfg.environments.get(name)
     const written = readSettings(root).environments.find((e) => e.name === name)
     if (saved && written && env.url === written.url) env.url = saved.url
-    if (saved) env.password ??= saved.password
+    env.url = interpolate(env.url)
+    if (saved && env.password === undefined) {
+      if (serverOf(env.url) === serverOf(saved.url)) Object.assign(env, { password: saved.password, savedFor: saved.savedFor })
+      else if (saved.password !== undefined) env.savedFor = serverOf(saved.url)
+    }
   }
   env.url = interpolate(env.url)
   if (env.user !== undefined) env.user = interpolate(env.user)
@@ -203,7 +210,7 @@ export const commands: Record<string, (a: Args, h: Host) => unknown> = {
   migrate: (a, h) => runner.migrate(load(a.path), s(a, 'env'), { outOfOrder: b(a, 'outOfOrder'), allowNonEmpty: b(a, 'allowNonEmpty'), only: a.only as string[] | undefined, acceptDifferences: b(a, 'acceptDifferences') }, h.log),
   /** A project without scripts starts from this database: B0001, checked, recorded there. */
   adopt: (a, h) => adopt(load(a.path), s(a, 'env'), undefined, undefined, h.log),
-  validate: (a) => runner.validateEnv(load(a.path), s(a, 'env')),
+  validate: (a, h) => runner.validateEnv(load(a.path), s(a, 'env'), h.log),
   baseline: (a, h) => runner.baseline(load(a.path), s(a, 'env'), s(a, 'version'), s(a, 'description'), h.log),
   repair: (a, h) => runner.repair(load(a.path), s(a, 'env'), h.log),
   clean: (a, h) => runner.clean(load(a.path), s(a, 'env'), h.log),

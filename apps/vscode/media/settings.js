@@ -272,7 +272,7 @@ if (typeof document !== 'undefined') {
           type: 'password',
           value: e.password,
           autocomplete: 'off',
-          placeholder: e.has_password ? 'Stored. Type a new one to replace it.' : 'None stored.',
+          placeholder: e.has_password ? 'Stored for this server. Type a new one to replace it.' : 'None stored.',
           oninput: (/** @type {Event} */ ev) => { e.password = /** @type {HTMLInputElement} */ (ev.target).value; touched() },
         }),
         'Kept in your operating system keychain (or liftoff.user.toml), never in liftoff.toml.',

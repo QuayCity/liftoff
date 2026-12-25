@@ -275,3 +275,49 @@ test('data compare on SQLite: values by type, keys, a table without a key, and a
     await again.close()
   }
 })
+
+test('a script that ends its transaction itself, a transaction left open, undo past an excluded script, and misnamed files', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lo-litetx-'))
+  const p = project('sqlite', [['test', `sqlite:${dir}/test.db`, 'test']])
+  const cfg = p.cfg()
+  const state = async (script: string) => (await runner.info(cfg, 'test')).find((i) => i.script === script)?.state
+  const warnings: string[] = []
+  const log = (level: string, m: string) => void (level === 'warn' && warnings.push(m))
+
+  // Its own COMMIT, and it works: recorded once.
+  p.write('V1__own.sql', 'create table a (id integer);\ncommit;\ncreate table b (id integer);\n')
+  assert.deepEqual((await runner.migrate(cfg, 'test')).applied.map((x) => [x.script, x.transactional]), [['V1__own.sql', false]])
+  assert.equal(await state('V1__own.sql'), 'applied')
+
+  // Its own COMMIT, then a failure: what it committed stays, so it is failed, not rolled back.
+  p.write('V2__half.sql', 'create table c (id integer);\ncommit;\ninsert into no_such_table values (1);\n')
+  await assert.rejects(runner.migrate(cfg, 'test', {}, log), /no_such_table/)
+  assert.equal(await state('V2__half.sql'), 'failed')
+  assert.ok(await succeeds(cfg, 'test', 'select 1 from c'))
+  assert.ok(!warnings.some((w) => /rolled back/.test(w)), warnings.join('\n'))
+  assert.deepEqual((await runner.repair(cfg, 'test')).removed_failed, ['V2__half.sql'])
+  p.remove('V2__half.sql')
+
+  // Outside a transaction, one of its own left open by a failure: the failure is still recorded.
+  p.write('V2__open.sql', 'pragma foreign_keys = off;\nbegin;\ncreate table d (id integer);\ninsert into no_such_table values (1);\n')
+  await assert.rejects(runner.migrate(cfg, 'test'), /no_such_table/)
+  assert.equal(await state('V2__open.sql'), 'failed')
+  assert.ok(!(await succeeds(cfg, 'test', 'select 1 from d')), 'the open transaction was rolled back')
+  await runner.repair(cfg, 'test')
+  p.remove('V2__open.sql')
+
+  // Undo where an older script is left out by liftoff:for.
+  p.write('V2__prod_only.sql', '-- liftoff:for prod\ncreate table p (id integer);\n')
+  p.write('V3__more.sql', 'create table e (id integer);\n')
+  p.write('U3__more.sql', 'drop table e;\n')
+  await runner.migrate(cfg, 'test')
+  assert.equal((await runner.undo(cfg, 'test')).script, 'U3__more.sql')
+  await runner.migrate(cfg, 'test')
+
+  p.write('V4_typo.sql', 'select 1;\n')
+  for (const run of [() => runner.migrate(cfg, 'test', {}, log), () => runner.info(cfg, 'test', log), () => runner.validateEnv(cfg, 'test', log)]) {
+    warnings.length = 0
+    await run()
+    assert.equal(warnings.filter((w) => w.includes('V4_typo.sql')).length, 1)
+  }
+})

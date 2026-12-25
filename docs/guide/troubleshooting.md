@@ -102,16 +102,24 @@ and put the change in a new script. If the edit is harmless and should stay:
 A script with a lower number arrived after a higher one ran (a merge, or `--only`). Run it with
 `migrate --out-of-order`, or renumber it if it has not run anywhere.
 
+**`not run, as the name is not a migration's: V3_typo.sql`** (a warning)
+The SQL file is in the migrations folder, but its name is neither a script's nor a callback's, so it
+never runs. Rename it (`V0003__typo.sql`: a capital V, two underscores), or move it elsewhere.
+
 **`V0004__broken.sql failed; rolled back`** (exit 11)
 The script has an error; the message has the database's error number and line. The transaction
 was rolled back, so nothing is recorded: fix the script and run `migrate` again. A script that ran
 outside a transaction (on PostgreSQL one with `CONCURRENTLY` and the like; on MySQL and Oracle any
-script with DDL) is recorded as failed instead: undo what it did, fix it, then run
+script with DDL), or that has a `COMMIT` of its own, is recorded as failed instead: undo what it did, fix it, then run
 `liftoff -e <env> repair` before `migrate`. See [Transactions](scripts.md#transactions).
 
 **`… has compile errors: line 3, column 5: PLS-00201 …`** (Oracle, exit 11)
 A procedure, function, package or trigger in the script does not compile. Oracle created it
 anyway, marked invalid; fix the script and run `repair`, then `migrate`, which replaces it.
+
+**`The saved password is for db.example.com:5432/shop, so it was not used`** (exit 10)
+The environment's URL names another server or database than the one the password was entered for.
+Check that the change is right (`git log -p liftoff.toml`), then enter the password again.
 
 **`could not connect … ECONNREFUSED … 5432` for a MySQL, Oracle or SQLite URL**
 The URL is read as PostgreSQL when it starts with none of `mysql://`, `oracle://`,

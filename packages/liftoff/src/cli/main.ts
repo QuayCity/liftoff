@@ -14,7 +14,7 @@ import { ENGINES, engineById, engineForUrl, engineOf, open } from '../core/db.ts
 import * as compare from '../core/compare.ts'
 import { DataSession } from '../core/datacompare.ts'
 import { adopt } from '../core/adopt.ts'
-import { scan, versionNote } from '../core/migration.ts'
+import { misnamedNote, scan, versionNote } from '../core/migration.ts'
 import { rebaseline } from '../core/rebaseline.ts'
 import { versionsAfter } from '../core/renumber.ts'
 import * as diff from '../core/diff.ts'
@@ -237,9 +237,10 @@ const COMMANDS: Record<string, Command> = {
       const scripts = scan(cfg.migrationsDir())
       const hasScripts = scripts.some((s) => s.kind === 'versioned' || s.kind === 'baseline')
       const notes = [versionNote(scripts)].filter((n): n is string => !!n)
+      const misnamed = misnamedNote(cfg.migrationsDir()) ?? null
       return [
-        { engine: p.engine, environments: list, migrations: p.migrations, name: p.name, schemas: p.schemas, has_scripts: hasScripts, notes },
-        [`${p.name} (${p.engine}, scripts in ${p.migrations})`, text, ...notes.map((n) => `note: ${n}`)].filter(Boolean).join('\n'),
+        { engine: p.engine, environments: list, migrations: p.migrations, name: p.name, schemas: p.schemas, has_scripts: hasScripts, notes, misnamed },
+        [`${p.name} (${p.engine}, scripts in ${p.migrations})`, text, ...[...notes, misnamed].filter((n) => n).map((n) => `note: ${n}`)].filter(Boolean).join('\n'),
       ]
     },
   },
@@ -260,7 +261,7 @@ const COMMANDS: Record<string, Command> = {
   info: {
     help: 'List every migration and its state on the environment',
     async run(ctx) {
-      const infos = await runner.info(load(ctx), ctx.env)
+      const infos = await runner.info(load(ctx), ctx.env, log)
       return [infos, infoTable(infos)]
     },
   },
@@ -406,7 +407,7 @@ const COMMANDS: Record<string, Command> = {
   validate: {
     help: 'Check applied scripts against the files: failures, edits, missing files, out-of-order scripts',
     async run(ctx) {
-      const infos = await runner.validateEnv(load(ctx), ctx.env)
+      const infos = await runner.validateEnv(load(ctx), ctx.env, log)
       return [infos, `${infos.length} script(s) checked; no problems`]
     },
   },

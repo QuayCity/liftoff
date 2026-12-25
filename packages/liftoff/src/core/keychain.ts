@@ -1,5 +1,6 @@
 // Passwords in the operating system's keychain: Windows Credential Manager, macOS Keychain or the
-// Secret Service on Linux. One entry per project folder and environment.
+// Secret Service on Linux. One entry per project folder and environment, and a second one with the
+// server the password is for: a password is not given out for another server.
 //
 // The keychain module is optional: where it cannot load (a CI runner without a keychain) or is
 // switched off with LIFTOFF_NO_KEYRING, passwords come from the user file or environment variables.
@@ -64,20 +65,36 @@ function account(root: string, env: string): string {
   return `${dir}#${env}`
 }
 
-export function keychainGet(root: string, env: string): string | undefined {
+/** Next to the password, so that earlier versions still read theirs. */
+const serverAccount = (root: string, env: string) => `${account(root, env)}#server`
+
+/**
+ * The password, when it is for `server` (config.ts serverOf); otherwise the server it is for. One
+ * that an earlier version stored has no server yet: it gets the first one it is asked for.
+ */
+export function keychainGet(root: string, env: string, server: string): { password?: string; savedFor?: string } {
+  const k = keyring()
+  if (!k) return {}
   try {
-    return keyring()?.Entry && (new (keyring()!.Entry)(SERVICE, account(root, env)).getPassword() ?? undefined)
+    const password = new k.Entry(SERVICE, account(root, env)).getPassword() ?? undefined
+    if (password === undefined) return {}
+    const place = new k.Entry(SERVICE, serverAccount(root, env))
+    const savedFor = place.getPassword() ?? undefined
+    // ${env.X} still in it: the variable is not set, so the server is not known.
+    if (savedFor === undefined && !server.includes('${')) place.setPassword(server)
+    return savedFor === undefined || savedFor === server ? { password } : { savedFor }
   } catch {
-    return undefined
+    return {}
   }
 }
 
 /** True when the keychain now holds the password. */
-export function keychainSet(root: string, env: string, password: string): boolean {
+export function keychainSet(root: string, env: string, password: string, server: string): boolean {
   const k = keyring()
   if (!k) return false
   try {
     new k.Entry(SERVICE, account(root, env)).setPassword(password)
+    new k.Entry(SERVICE, serverAccount(root, env)).setPassword(server)
     return true
   } catch {
     return false
@@ -85,11 +102,13 @@ export function keychainSet(root: string, env: string, password: string): boolea
 }
 
 export function keychainDelete(root: string, env: string): void {
-  try {
-    const k = keyring()
-    if (k) new k.Entry(SERVICE, account(root, env)).deletePassword()
-  } catch {
-    // nothing stored
+  const k = keyring()
+  for (const a of [account(root, env), serverAccount(root, env)]) {
+    try {
+      if (k) new k.Entry(SERVICE, a).deletePassword()
+    } catch {
+      // nothing stored
+    }
   }
 }
 

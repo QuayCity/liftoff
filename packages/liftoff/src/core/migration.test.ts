@@ -11,6 +11,7 @@ import {
   parseExpression,
   checksum,
   compareVersions,
+  misnamed,
   needsNoTransaction,
   nextVersion,
   versionNote,
@@ -164,4 +165,12 @@ test('scripts carry their -- liftoff:for and -- liftoff:topic lines', () => {
   assert.throws(() => scan(dir), /V3__twice.sql: liftoff:for 'dev and': it ends too early/)
   fs.writeFileSync(path.join(dir, 'V3__twice.sql'), '-- liftoff:topic not\n')
   assert.throws(() => scan(dir), /'not' cannot be a topic/)
+})
+
+test('SQL files whose name is neither a script nor a callback are listed', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lo-names-'))
+  fs.mkdirSync(path.join(dir, 'sub'))
+  for (const f of ['V1__ok.sql', 'R__view.sql', 'after-migrate__a.sql', 'beforeMigrate.sql', 'V3_typo.sql', 'v4__lower.sql', 'notes.md', 'sub/helper.sql']) fs.writeFileSync(path.join(dir, f), 'select 1;')
+  assert.deepEqual(misnamed(dir), ['V3_typo.sql', 'sub/helper.sql', 'v4__lower.sql'])
+  assert.deepEqual(misnamed(path.join(dir, 'nowhere')), [])
 })

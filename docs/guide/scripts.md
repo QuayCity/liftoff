@@ -65,6 +65,11 @@ of the same file match. It is the same checksum Flyway stores.
 
 ## Transactions
 
+LiftOff opens and ends the transaction, so leave `COMMIT` and `ROLLBACK` out of a script. With one
+of its own, what the script committed cannot be rolled back when a later statement fails: LiftOff
+then records the script as failed, as for a script outside a transaction, and `repair` applies. The
+rule `own-transaction` ([Rules](rules.md)) reports such scripts.
+
 ### SQL Server
 
 A script runs as **one transaction**: if any batch fails, everything the script did is rolled

@@ -10,6 +10,7 @@
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import type { Config, Engine } from './config.ts'
+import { engineById } from './db.ts'
 import { configError, LiftoffError } from './errors.ts'
 import { filesAt, run as gitRun } from './git.ts'
 import { scan, type Script } from './migration.ts'
@@ -59,6 +60,7 @@ export const RULES: Record<string, Rule> = {
   'grant-option': { severity: 'warn', help: 'WITH GRANT OPTION lets the grantee pass the permission on' },
   'users-and-roles': { severity: 'warn', help: 'Creates, changes or drops users, logins or roles' },
   'use-database': { severity: 'warn', help: 'USE switches database: the rest of the script runs there (SQL Server, MySQL)' },
+  'own-transaction': { severity: 'warn', help: 'COMMIT or ROLLBACK in a script that LiftOff runs in a transaction: a failure can then leave part of it behind' },
   'sensitive-columns': { severity: 'info', help: 'A column name that suggests personal or financial data (ssn, iban, card number, date of birth, …)' },
   'table-names': { severity: 'off', needsPattern: true, help: 'New table names must match a pattern (set pattern = "regex")' },
   'column-names': { severity: 'off', needsPattern: true, help: 'New column names must match a pattern (set pattern = "regex")' },
@@ -439,6 +441,53 @@ function check(statementsOf: Token[][], engine: Engine, settings: Record<string,
   return hits
 }
 
+/**
+ * The statements with which a script ends the transaction it runs in: COMMIT, ROLLBACK (not to a
+ * savepoint), and on MySQL START TRANSACTION, which commits what came before. On SQL Server a
+ * COMMIT that goes with a BEGIN TRANSACTION in the script only ends that inner one, so it does not
+ * count. Bodies of procedures, functions and triggers are left out: they run later.
+ */
+export function ownTransaction(sql: string, engine: Engine): { word: 'COMMIT' | 'ROLLBACK' | 'START TRANSACTION'; line: number }[] {
+  const t = tokenize(sql, engine)
+  const out: ReturnType<typeof ownTransaction> = []
+  const NAMES = new Set(['TRAN', 'TRANSACTION', 'WORK'])
+  let inner = 0
+  let routine = false
+  let block = 0
+  for (let i = 0; i < t.length; i++) {
+    const { up, raw, line } = t[i]
+    const next = t[i + 1]
+    const first = i === 0 || t[i - 1].up === ';' || t[i - 1].line < line
+    if (routine) {
+      // SQL Server: the rest of the batch; Oracle: up to the / line; elsewhere: the ; after the last END.
+      if (engine === 'sqlserver' || engine === 'oracle') {
+        if (up === ';' && raw !== ';') routine = false
+      } else if (up === 'BEGIN' || up === 'CASE') block += t[i - 1].up === 'END' ? 0 : 1
+      else if (up === 'END' && !['IF', 'LOOP', 'WHILE', 'REPEAT'].includes(next?.up ?? '')) block--
+      else if (up === ';' && block <= 0) routine = false
+      continue
+    }
+    if (first && (up === 'CREATE' || up === 'ALTER')) {
+      const head = t.slice(i + 1, i + 12).map((x) => x.up)
+      const kind = head.find((w) => ['PROCEDURE', 'PROC', 'FUNCTION', 'TRIGGER', 'PACKAGE', 'EVENT', 'TABLE', 'VIEW', 'INDEX', '(', ';'].includes(w))
+      routine = !!kind && !['TABLE', 'VIEW', 'INDEX', '(', ';'].includes(kind)
+      block = 0
+    } else if (engine === 'sqlserver' && up === 'BEGIN' && ['TRAN', 'TRANSACTION', 'DISTRIBUTED'].includes(next?.up ?? '')) inner++
+    else if (engine === 'mysql' && first && ((up === 'START' && next?.up === 'TRANSACTION') || (up === 'BEGIN' && (next?.up === ';' || next?.up === 'WORK')))) out.push({ word: 'START TRANSACTION', line })
+    else if (up === 'COMMIT' || up === 'ROLLBACK') {
+      // The statement, not a column of that name or ON COMMIT DROP.
+      const ends = !next || next.up === ';' || next.up === '/' || NAMES.has(next.up) || next.up === 'AND' || next.up === 'WRITE' || (engine === 'sqlserver' && next.line > line)
+      if (!ends && !(up === 'ROLLBACK' && next.up === 'TO')) continue
+      if (!first && !(engine === 'sqlserver' || NAMES.has(next?.up ?? ''))) continue
+      const after = next && NAMES.has(next.up) ? t[i + 2] : next
+      if (up === 'ROLLBACK' && (after?.up === 'TO' || (engine === 'sqlserver' && after && after !== next && after.up !== ';' && after.line === line))) continue
+      if (up === 'COMMIT' && engine === 'sqlserver' && inner > 0) inner--
+      else out.push({ word: up, line })
+    }
+  }
+  return out
+}
+
 /** Where a column's type ends: its options, the next clause, or the end of a list. */
 const TYPE_ENDS = new Set(['NULL', 'NOT', 'DEFAULT', 'COLLATE', 'USING', 'CONSTRAINT', 'CHECK', 'FIRST', 'AFTER', 'COMMENT', 'CHARACTER', 'CHARSET', 'AUTO_INCREMENT', 'PRIMARY', 'UNIQUE', 'REFERENCES', 'ENABLE', 'DISABLE', 'VISIBLE', 'INVISIBLE', 'ENCRYPT', 'DECRYPT', 'SPARSE', 'MASKED', ',', ';'])
 
@@ -528,6 +577,10 @@ export function lintScript(script: Pick<Script, 'fileName' | 'sql' | 'kind' | 'v
   const hits = check(statements(tokenize(script.sql, engine)), engine, settings)
   if (script.kind === 'versioned' && !all.some((s) => s.kind === 'undo' && s.version?.text !== undefined && sameText(s.version.text, script.version?.text))) {
     hits.push({ rule: 'undo-script', line: 1, message: 'has no undo (U) script' })
+  }
+  // A script that runs outside a transaction may manage its own.
+  if (!engineById(engine).needsNoTransaction(script.sql)) {
+    for (const w of ownTransaction(script.sql, engine)) hits.push({ rule: 'own-transaction', line: w.line, message: `${w.word}: LiftOff already runs the script in a transaction; without it, a failure rolls everything back` })
   }
   const { text } = mask(script.sql, engine)
   for (const c of config.custom) {
