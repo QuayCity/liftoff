@@ -3,12 +3,13 @@
 
 import * as fs from 'node:fs'
 import * as path from 'node:path'
-import { parse, stringify } from 'smol-toml'
+import { parse } from 'smol-toml'
 import { defaultPort } from './connection.ts'
 import { engineById, type EngineId } from './db.ts'
 import { configError } from './errors.ts'
 import { keychainDelete, keychainEnabled, keychainGet, keychainSet } from './keychain.ts'
 import { effective, NO_RULES, parseRules, RULES, type RulesConfig } from './rules.ts'
+import { writeToml as writeTable } from './toml.ts'
 
 export const PROJECT_FILE = 'liftoff.toml'
 export const USER_FILE = 'liftoff.user.toml'
@@ -96,6 +97,8 @@ export class Config {
   readonly environments: Map<string, Environment>
   /** `[rules]`: what liftoff lint checks in the scripts */
   readonly rules: RulesConfig
+  /** --lock-timeout: how many seconds to wait for another run; without it, as long as it takes */
+  lockTimeout?: number
 
   constructor(root: string, project: Project, environments: Map<string, Environment>, rules: RulesConfig = NO_RULES) {
     this.root = root
@@ -467,10 +470,6 @@ export function readTable(file: string): Record<string, unknown> {
     if (e instanceof Error && 'code' in e && e.code === 'ENOENT') throw e
     throw configError(`${file}: ${e instanceof Error ? e.message : e}`)
   }
-}
-
-function writeTable(file: string, table: Record<string, unknown>): void {
-  fs.writeFileSync(file, stringify(table) + '\n')
 }
 
 function merge(base: Record<string, unknown>, over: Record<string, unknown>): void {

@@ -18,6 +18,10 @@ export type ErrorCode =
   | 'LIFTOFF_MODEL_AHEAD'
   /** a rule at error severity fired on a script (liftoff lint, liftoff check) */
   | 'LIFTOFF_RULES'
+  /** --lock-timeout ran out while another run held the lock */
+  | 'LIFTOFF_LOCK_TIMEOUT'
+  /** another run took over the lease this run held */
+  | 'LIFTOFF_LOCK_LOST'
   | 'LIFTOFF_GIT'
   | 'LIFTOFF_GIT_PUSH_REJECTED'
   | 'LIFTOFF_GIT_NOT_A_REPOSITORY'
@@ -75,6 +79,11 @@ export class MigrationError extends LiftoffError {
     this.dbMessage = msg
   }
 }
+
+export const lockTimeoutError = (seconds: number, who?: string) =>
+  new LiftoffError('LIFTOFF_LOCK_TIMEOUT', 16, `gave up after waiting ${seconds} s: another run holds the lock on this database${who ? `, held by ${who}` : ''}. Nothing was changed`)
+export const lockLostError = () =>
+  new LiftoffError('LIFTOFF_LOCK_LOST', 16, 'the lock on this database ran out, and another run may have started')
 
 export const driftError = (env: string) =>
   new LiftoffError('LIFTOFF_DRIFT', 13, `drift found on '${env}': it has changes the migration scripts did not make`)

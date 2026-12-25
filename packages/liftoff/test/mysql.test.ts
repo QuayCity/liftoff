@@ -257,3 +257,22 @@ create function order_count() returns int reads sql data return (select count(*)
   assert.equal(await model.check(cfg, undefined), paths.length)
   assert.deepEqual(ids((await model.versusMigrations(cfg, undefined)).changes), [])
 })
+
+test('MySQL: session variables do not reach the next script; the lock wait ends', { skip: !base && 'set LIFTOFF_TEST_MYSQL' }, async () => {
+  const p = project('mysql', [['test', `${base}/shop_test`, 'test', { allow_clean: true }]])
+  const cfg = p.cfg()
+  await runner.clean(cfg, 'test')
+  p.write('V1__set.sql', "create table a (id int primary key);\ncreate table b (a int, foreign key (a) references a (id));\nset foreign_key_checks = 0;\nset sql_mode = '';\nset time_zone = '+05:00';\nuse mysql;\n")
+  p.write('V2__orphan.sql', 'insert into b values (99);\n')
+  await assert.rejects(runner.migrate(cfg, 'test'), /foreign key constraint fails/)
+  const { MySqlConn } = await import('../src/core/mysql.ts')
+  const c = await MySqlConn.open('test', cfg.env('test'))
+  const held = await c.lock('', 'liftoff_schema_history', { mode: 'advisory', onWait: () => {}, onTrouble: () => {} })
+  try {
+    cfg.lockTimeout = 1
+    await assert.rejects(runner.repair(cfg, 'test'), (e: unknown) => (e as { code?: string }).code === 'LIFTOFF_LOCK_TIMEOUT' && /root/.test((e as Error).message))
+  } finally {
+    await held.release()
+    await c.close()
+  }
+})

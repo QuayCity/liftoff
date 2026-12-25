@@ -5,9 +5,9 @@
 
 import pg from 'pg'
 import * as tls from 'node:tls'
-import type { Environment, LockMode } from '../core/config.ts'
-import { DbError, connectError } from './errors.ts'
-import { activityRow, holderName, ownTables, quoteIdent, sleep, type Activity, type Conn, type Held, type HistoryRow, type NewActivity, type NewRow, type ServerInfo } from './db.ts'
+import type { Environment } from '../core/config.ts'
+import { DbError, connectError, lockLostError } from './errors.ts'
+import { acquire, activityRow, holderName, holderText, keepRenewing, ownTables, plainNotice, quoteIdent, type Activity, type Conn, type Held, type HistoryRow, type LockOptions, type NewActivity, type NewRow, type ServerInfo } from './db.ts'
 import { splitStatements } from './migration.ts'
 
 export { quoteIdent }
@@ -84,9 +84,11 @@ function wrap(e: unknown): never {
 export class PgConn implements Conn {
   readonly engine = 'PostgreSQL' as const
   readonly client: pg.Client
+  readonly notice?: string
 
-  private constructor(client: pg.Client) {
+  private constructor(client: pg.Client, notice?: string) {
     this.client = client
+    this.notice = notice
   }
 
   static async open(envName: string, env: Environment): Promise<PgConn> {
@@ -127,7 +129,7 @@ export class PgConn implements Conn {
         return new PgConn(await attempt(tlsOptions))
       } catch (e) {
         // `prefer` (the default): fall back to plain only when the server has no TLS at all.
-        if (t.sslmode === 'prefer' && e instanceof Error && /does not support SSL/i.test(e.message)) return new PgConn(await attempt(false))
+        if (t.sslmode === 'prefer' && e instanceof Error && /does not support SSL/i.test(e.message)) return new PgConn(await attempt(false), plainNotice(t.host))
         throw e
       }
     } catch (e) {
@@ -184,7 +186,8 @@ export class PgConn implements Conn {
    * `table`: a lease row in `<history table>_lock`, renewed every 30 s on its own connection and
    * expiring after 2 minutes, so a crashed run never blocks the next one for long.
    */
-  async lock(schema: string, table: string, mode: LockMode, onWait: () => void, reopen?: () => Promise<Conn>): Promise<Held> {
+  async lock(schema: string, table: string, o: LockOptions): Promise<Held> {
+    const { mode } = o
     const key = `${schema}.${table}`
     const lockTable = `${quoteIdent(schema)}.${quoteIdent(`${table}_lock`)}`
     const holder = holderName()
@@ -201,45 +204,56 @@ export class PgConn implements Conn {
         if (!['23505', '42P07', '42P06'].includes(code ?? '')) wrap(e)
       }
     }
-    let waited = false
-    for (;;) {
-      const got =
-        mode === 'advisory'
-          ? (await this.row('select pg_try_advisory_lock(hashtext($1))', [key]))[0] === true
-          : (
-              await this.rows(
-                `insert into ${lockTable} (id, holder, expires_at) values (1, $1, now() + make_interval(secs => $2))
-                 on conflict (id) do update set holder = excluded.holder, expires_at = excluded.expires_at
-                 where ${lockTable}.expires_at < now()
-                 returning holder`,
-                [holder, LEASE_SECS],
-              )
-            ).length > 0
-      if (got) break
-      if (!waited) {
-        onWait()
-        waited = true
-      }
-      await sleep(500)
-    }
     if (mode === 'advisory') {
+      await acquire(
+        async () => (await this.row('select pg_try_advisory_lock(hashtext($1))', [key]))[0] === true,
+        async () => {
+          const [r] = await this.rows(
+            `select a.usename::text, coalesce(a.client_hostname, host(a.client_addr)), to_char(a.backend_start at time zone 'UTC', 'YYYY-MM-DD HH24:MI') from pg_locks l join pg_stat_activity a on a.pid = l.pid
+             where l.locktype = 'advisory' and l.granted and l.objsubid = 1 and l.database = (select oid from pg_database where datname = current_database())
+               and ((l.classid::bigint << 32) | l.objid::bigint) = hashtext($1)::bigint`,
+            [key],
+          )
+          return r && `${r[0]}${r[1] ? ` from ${r[1]}` : ''}, connected since ${r[2]} UTC`
+        },
+        o,
+      )
       return { release: async () => void (await this.rows('select pg_advisory_unlock(hashtext($1))', [key]).catch(() => {})) }
     }
+    await acquire(
+      async () =>
+        (
+          await this.rows(
+            `insert into ${lockTable} (id, holder, expires_at) values (1, $1, now() + make_interval(secs => $2))
+             on conflict (id) do update set holder = excluded.holder, expires_at = excluded.expires_at
+             where ${lockTable}.expires_at < now()
+             returning holder`,
+            [holder, LEASE_SECS],
+          )
+        ).length > 0,
+      async () => holderText((await this.rows(`select holder from ${lockTable}`))[0]?.[0]),
+      o,
+    )
+    const renew = async (c: PgConn) => (await c.rows(`update ${lockTable} set expires_at = now() + make_interval(secs => $2) where holder = $1 returning 1`, [holder, LEASE_SECS])).length > 0
     // Long scripts keep this connection busy, so the lease is renewed on a second one.
-    let stop = false
-    const renewer = reopen?.().then((c) => c as PgConn).catch(() => undefined)
-    const timer = setInterval(async () => {
-      const r = await renewer
-      if (!stop && r) await r.rows(`update ${lockTable} set expires_at = now() + make_interval(secs => $2) where holder = $1`, [holder, LEASE_SECS]).catch(() => {})
-    }, 30_000)
+    const renewer = o.reopen?.()
+    renewer?.catch(() => {}) // said when it is first needed
+    const stop = keepRenewing(async () => !renewer || renew((await renewer) as PgConn), o.onTrouble)
     return {
+      check: async () => {
+        if (!(await renew(this))) throw lockLostError()
+      },
       release: async () => {
-        stop = true
-        clearInterval(timer)
-        await (await renewer)?.close()
+        stop()
+        await (await renewer?.catch(() => undefined))?.close()
         await this.rows(`delete from ${lockTable} where holder = $1`, [holder]).catch(() => {})
       },
     }
+  }
+
+  async resetSession(): Promise<void> {
+    // DISCARD ALL would also give back the advisory lock. RESET ALL leaves the role alone.
+    await this.batch('RESET SESSION AUTHORIZATION; RESET ROLE; RESET ALL')
   }
 
   async historyExists(schema: string, table: string): Promise<boolean> {

@@ -9,7 +9,7 @@ import { test } from 'node:test'
 import * as checks from '../src/core/checks.ts'
 import { Config } from '../src/core/config.ts'
 import * as diff from '../src/core/diff.ts'
-import { MigrationError } from '../src/core/errors.ts'
+import { LiftoffError, MigrationError } from '../src/core/errors.ts'
 import * as model from '../src/core/model.ts'
 import * as runner from '../src/core/runner.ts'
 import { project, sql, succeeds } from './helpers.ts'
@@ -320,4 +320,33 @@ test('a script that ends its transaction itself, a transaction left open, undo p
     await run()
     assert.equal(warnings.filter((w) => w.includes('V4_typo.sql')).length, 1)
   }
+})
+
+test('the run stops when its lease is gone, and a wait for the lock can end', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lo-litelock-'))
+  const p = project('sqlite', [['test', `sqlite:${dir}/test.db`, 'test']])
+  const cfg = p.cfg()
+  p.write('V1__one.sql', "create table a (id integer);\nupdate liftoff_schema_history_lock set holder = 'someone@else pid 1 1';\n")
+  p.write('V2__two.sql', 'create table b (id integer);\n')
+  await assert.rejects(runner.migrate(cfg, 'test'), (e: unknown) => e instanceof LiftoffError && e.code === 'LIFTOFF_LOCK_LOST' && /V2__two\.sql/.test(e.message))
+  assert.ok(!(await succeeds(cfg, 'test', 'select 1 from b')), 'the next script did not run')
+
+  // The other run still holds it: waiting is limited, and says who has it.
+  const said: string[] = []
+  cfg.lockTimeout = 1
+  await assert.rejects(runner.migrate(cfg, 'test', {}, (_l, m) => said.push(m)), (e: unknown) => e instanceof LiftoffError && e.code === 'LIFTOFF_LOCK_TIMEOUT' && e.exitCode === 16 && /someone@else/.test(e.message))
+  assert.ok(said.some((m) => m.includes('someone@else pid 1')), said.join('\n'))
+  await sql(cfg, 'test', 'delete from liftoff_schema_history_lock')
+  assert.deepEqual((await runner.migrate(cfg, 'test')).applied.map((a) => a.script), ['V2__two.sql'])
+})
+
+test('SQLite: settings of one script do not reach the next; before-each-script sets them for each', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lo-liteset-'))
+  const p = project('sqlite', [['test', `sqlite:${dir}/test.db`, 'test']])
+  const cfg = p.cfg()
+  p.write('V1__off.sql', 'create table p (id integer primary key);\ncreate table c (p integer references p (id));\npragma foreign_keys = off;\n')
+  p.write('V2__orphan.sql', 'insert into c values (99);\n')
+  await assert.rejects(runner.migrate(cfg, 'test'), /FOREIGN KEY/)
+  p.write('before-each-script.sql', 'pragma foreign_keys = off;\n')
+  await runner.migrate(cfg, 'test')
 })

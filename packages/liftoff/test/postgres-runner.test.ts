@@ -145,3 +145,39 @@ test('PostgreSQL: a script with its own COMMIT, and one that leaves a transactio
   assert.equal(await state('V2__open.sql'), 'applied')
   await sql(cfg, 'test', 'select 1 from d')
 })
+
+test('PostgreSQL: SET ROLE and search_path do not reach the next script or the history; the lock wait ends', { skip: !base && 'set LIFTOFF_TEST_PG' }, async () => {
+  const p = project('postgresql', [['test', `${base}/shop_test`, 'test']])
+  const cfg = p.cfg()
+  await sql(cfg, 'test', `${pgSchemaReset} do $$ begin create role lo_limited; exception when duplicate_object then null; end $$; grant create, usage on schema public to lo_limited; drop schema if exists other cascade; create schema other;`)
+  p.write('V1__set.sql', "create table a (id int);\nset search_path = other;\nset statement_timeout = '5s';\nset role lo_limited;\n")
+  p.write('V2__next.sql', "create table b (id int);\ndo $$ begin if current_user = 'lo_limited' or current_setting('statement_timeout') <> '0' then raise 'carried over'; end if; end $$;\n")
+  assert.equal((await runner.migrate(cfg, 'test')).applied.length, 2)
+  await sql(cfg, 'test', 'select 1 from public.b')
+
+  // Settings before-migrate makes hold for that file only, and it says so.
+  p.write('before-migrate.sql', 'set role lo_limited;\n')
+  p.write('V3__owner.sql', "create table c (id int);\ndo $$ begin if current_user = 'lo_limited' then raise 'carried over'; end if; end $$;\n")
+  const said: string[] = []
+  await runner.migrate(cfg, 'test', {}, (_l, m) => said.push(m))
+  assert.ok(said.some((m) => /before-migrate\.sql.*before-each-script/.test(m)), said.join('\n'))
+  p.remove('before-migrate.sql')
+
+  // Another run holds the lock: who, and an end to the wait.
+  const c = await open('test', cfg.env('test'))
+  const held = await c.lock('public', 'liftoff_schema_history', { mode: 'advisory', onWait: () => {}, onTrouble: () => {} })
+  try {
+    cfg.lockTimeout = 1
+    await assert.rejects(runner.repair(cfg, 'test'), (e: unknown) => e instanceof LiftoffError && e.code === 'LIFTOFF_LOCK_TIMEOUT' && /postgres/.test(e.message))
+  } finally {
+    await held.release()
+    await c.close()
+  }
+
+  // The lease (lock = "table"): taken over during a script, so the run stops before the next one.
+  cfg.project.lock = 'table'
+  p.write('V4__steal.sql', "update liftoff_schema_history_lock set holder = 'someone@else pid 1 1', expires_at = now() - interval '1 hour';\n")
+  p.write('V5__never.sql', 'create table never (id int);\n')
+  await assert.rejects(runner.migrate(cfg, 'test'), (e: unknown) => e instanceof LiftoffError && e.code === 'LIFTOFF_LOCK_LOST')
+  await assert.rejects(sql(cfg, 'test', 'select 1 from never'))
+})

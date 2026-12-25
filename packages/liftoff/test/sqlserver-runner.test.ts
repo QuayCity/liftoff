@@ -150,3 +150,25 @@ test('the runner on SQL Server', { skip: !base && 'set LIFTOFF_TEST_MSSQL' }, as
   await runner.repair(cfg, 'test')
   p.remove('V91__open.sql')
 })
+
+test('SQL Server: SET options, USE and EXECUTE AS do not reach the next script; the lock wait ends', { skip: !base && 'set LIFTOFF_TEST_MSSQL' }, async () => {
+  const p = project('sqlserver', [['test', `${base};databaseName=shop_test`, 'test', { allow_clean: true }]])
+  const cfg = p.cfg()
+  await runner.clean(cfg, 'test')
+  p.write('V1__set.sql', "CREATE TABLE dbo.a (id int);\nGO\nSET XACT_ABORT OFF; SET ANSI_NULLS OFF; SET DATEFORMAT dmy; SET LANGUAGE French; SET LOCK_TIMEOUT 5; SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;\nGO\nIF USER_ID('lo_limited') IS NULL CREATE USER lo_limited WITHOUT LOGIN;\nGO\nEXECUTE AS USER = 'lo_limited';\n")
+  p.write(
+    'V2__next.sql',
+    "IF USER_NAME() = 'lo_limited' OR @@LANGUAGE <> 'us_english' OR @@LOCK_TIMEOUT <> -1 OR (@@OPTIONS & 16384) = 0 OR (@@OPTIONS & 32) = 0 THROW 50000, 'carried over', 1;\nGO\nIF CAST('02/01/2026' AS date) <> '2026-02-01' THROW 50000, 'date format', 1;\nIF (SELECT transaction_isolation_level FROM sys.dm_exec_sessions WHERE session_id = @@SPID) <> 2 THROW 50000, 'isolation', 1;\nGO\nUSE master;\n",
+  )
+  p.write('V3__database.sql', "IF DB_NAME() <> 'shop_test' THROW 50000, 'another database', 1;\n")
+  assert.deepEqual((await runner.migrate(cfg, 'test')).applied.map((a) => a.script), ['V1__set.sql', 'V2__next.sql', 'V3__database.sql'])
+  const c = await SqlServerConn.open('test', cfg.env('test'))
+  const held = await c.lock('dbo', 'liftoff_schema_history', { mode: 'advisory', onWait: () => {}, onTrouble: () => {} })
+  try {
+    cfg.lockTimeout = 1
+    await assert.rejects(runner.repair(cfg, 'test'), (e: unknown) => e instanceof LiftoffError && e.code === 'LIFTOFF_LOCK_TIMEOUT' && /held by sa/.test(e.message))
+  } finally {
+    await held.release()
+    await c.close()
+  }
+})

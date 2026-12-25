@@ -5,9 +5,9 @@
 
 import { InteractiveBrowserCredential } from '@azure/identity'
 import { Connection, Request, TYPES, type ConnectionConfiguration } from 'tedious'
-import type { Environment, LockMode } from './config.ts'
+import type { Environment } from './config.ts'
 import { DbError, connectError } from './errors.ts'
-import { activityRow, ownTables, sleep, type Activity, type Conn, type Held, type HistoryRow, type NewActivity, type NewRow, type ServerInfo } from './db.ts'
+import { acquire, activityRow, ownTables, type Activity, type Conn, type Held, type HistoryRow, type LockOptions, type NewActivity, type NewRow, type ServerInfo } from './db.ts'
 import { splitBatches } from './migration.ts'
 
 /** `[name]`, with `]` doubled, as QUOTENAME does. */
@@ -119,6 +119,8 @@ export class SqlServerConn implements Conn {
   private readonly c: Connection
   /** tedious runs one request at a time; this chains them */
   private queue: Promise<unknown> = Promise.resolve()
+  /** the database the connection started in, once locked */
+  private database: string | undefined
 
   private constructor(c: Connection) {
     this.c = c
@@ -203,22 +205,45 @@ export class SqlServerConn implements Conn {
    * Polls, like the PostgreSQL lock. The `lock` setting does not apply here: SQL Server always
    * uses its own application lock.
    */
-  async lock(schema: string, table: string, _mode: LockMode, onWait: () => void): Promise<Held> {
+  async lock(schema: string, table: string, o: LockOptions): Promise<Held> {
     const resource = `liftoff:${schema}.${table}`
-    let waited = false
-    for (;;) {
-      const [[r]] = await this.query(
-        "DECLARE @r int; EXEC @r = sp_getapplock @Resource = @P1, @LockMode = 'Exclusive', @LockOwner = 'Session', @LockTimeout = 0; SELECT @r",
-        [resource],
-      )
-      if (typeof r === 'number' && r >= 0) break
-      if (!waited) {
-        onWait()
-        waited = true
-      }
-      await sleep(500)
-    }
+    await acquire(
+      async () => {
+        const [[r]] = await this.query(
+          "DECLARE @r int; EXEC @r = sp_getapplock @Resource = @P1, @LockMode = 'Exclusive', @LockOwner = 'Session', @LockTimeout = 0; SELECT @r",
+          [resource],
+        )
+        return typeof r === 'number' && r >= 0
+      },
+      // Needs VIEW SERVER STATE to see another login's session; the view shows the name's first 32 characters.
+      async () => {
+        const [r] = await this.query(
+          `SELECT s.login_name, s.host_name, CONVERT(varchar(16), s.login_time, 120) FROM sys.dm_tran_locks l JOIN sys.dm_exec_sessions s ON s.session_id = l.request_session_id
+           WHERE l.resource_type = 'APPLICATION' AND l.request_status = 'GRANT' AND l.resource_database_id = DB_ID() AND CHARINDEX(LEFT(@P1, 32), l.resource_description) > 0`,
+          [resource],
+        )
+        return r && `${r[0]}${r[1] ? ` from ${r[1]}` : ''}, connected since ${r[2]} (server time)`
+      },
+      o,
+    )
+    this.database = String((await this.query('SELECT DB_NAME()'))[0][0])
     return { release: async () => void (await this.query("EXEC sp_releaseapplock @Resource = @P1, @LockOwner = 'Session'", [resource]).catch(() => {})) }
+  }
+
+  /**
+   * What the driver and `open` set at the start. sp_reset_connection would also give back the run
+   * lock. IDENTITY_INSERT stays as a script left it: SQL Server has no way to ask which table has it.
+   */
+  async resetSession(): Promise<void> {
+    await this.batch('DECLARE @n int = 0; WHILE @n < 8 BEGIN REVERT; SET @n += 1; END')
+    if (this.database !== undefined) await this.batch(`USE ${quote(this.database)}`)
+    await this.batch(
+      'SET NOEXEC OFF; SET PARSEONLY OFF; SET FMTONLY OFF;' +
+        ` SET ANSI_NULLS, ANSI_PADDING, ANSI_WARNINGS, ARITHABORT, CONCAT_NULL_YIELDS_NULL, QUOTED_IDENTIFIER, ANSI_NULL_DFLT_ON, XACT_ABORT, NOCOUNT ON;
+         SET NUMERIC_ROUNDABORT, IMPLICIT_TRANSACTIONS, CURSOR_CLOSE_ON_COMMIT OFF;
+         SET LANGUAGE us_english; SET DATEFORMAT mdy; SET DATEFIRST 7; SET TEXTSIZE 2147483647; SET ROWCOUNT 0; SET LOCK_TIMEOUT -1;
+         SET DEADLOCK_PRIORITY NORMAL; SET TRANSACTION ISOLATION LEVEL READ COMMITTED;`,
+    )
   }
 
   async historyExists(schema: string, table: string): Promise<boolean> {

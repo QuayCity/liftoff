@@ -6,9 +6,9 @@
 // for `repair`, as for any script outside a transaction).
 
 import mysql from 'mysql2/promise'
-import type { Environment, LockMode } from './config.ts'
+import type { Environment } from './config.ts'
 import { DbError, connectError } from './errors.ts'
-import { activityRow, ownTables, sleep, type Activity, type Conn, type Held, type HistoryRow, type NewActivity, type NewRow, type ServerInfo } from './db.ts'
+import { acquire, activityRow, ownTables, plainNotice, type Activity, type Conn, type Held, type HistoryRow, type LockOptions, type NewActivity, type NewRow, type ServerInfo } from './db.ts'
 
 /** `` `name` ``, with `` ` `` doubled. */
 export const quote = (s: string) => `\`${s.replaceAll('`', '``')}\``
@@ -120,10 +120,14 @@ export class MySqlConn implements Conn {
   readonly engine = 'MySQL' as const
   private readonly c: mysql.Connection
   readonly database: string
+  readonly notice?: string
+  /** the session variables as they were at `lock` */
+  private settings: Map<string, string> | undefined
 
-  private constructor(c: mysql.Connection, database: string) {
+  private constructor(c: mysql.Connection, database: string, notice?: string) {
     this.c = c
     this.database = database
+    this.notice = notice
   }
 
   static async open(envName: string, env: Environment): Promise<MySqlConn> {
@@ -154,16 +158,21 @@ export class MySqlConn implements Conn {
     // disable: none.
     const connect = (ssl: mysql.ConnectionOptions['ssl']) => mysql.createConnection({ ...base, ...(ssl && { ssl }) })
     let c: mysql.Connection
+    let notice: string | undefined
+    const plain = () => {
+      notice = plainNotice(t.host)
+      return connect(undefined)
+    }
     try {
       if (t.sslmode === 'disable' || t.sslmode === 'disabled') c = await connect(undefined)
       else if (t.sslmode.startsWith('verify')) c = await connect({ rejectUnauthorized: true })
       else if (t.sslmode === 'require' || t.sslmode === 'required') c = await connect({ rejectUnauthorized: false })
-      else c = await connect({ rejectUnauthorized: false }).catch((e: Error) => (/does not support secure connection/i.test(e.message) ? connect(undefined) : Promise.reject(e)))
+      else c = await connect({ rejectUnauthorized: false }).catch((e: Error) => (/does not support secure connection/i.test(e.message) ? plain() : Promise.reject(e)))
     } catch (e) {
       throw fail(e instanceof Error ? e.message : String(e))
     }
     c.on('error', () => {}) // a dropped connection surfaces on the next query
-    const conn = new MySqlConn(c, t.database)
+    const conn = new MySqlConn(c, t.database, notice)
     // History times are written and read in UTC.
     await conn.batch("SET time_zone = '+00:00'")
     return conn
@@ -201,20 +210,37 @@ export class MySqlConn implements Conn {
    * closes, so a crashed run never blocks the next one. Polls, like the other engines. The `lock`
    * setting does not apply here.
    */
-  async lock(_schema: string, table: string, _mode: LockMode, onWait: () => void): Promise<Held> {
+  async lock(_schema: string, table: string, o: LockOptions): Promise<Held> {
     // Lock names are at most 64 characters.
     const name = `liftoff:${this.database}.${table}`.slice(0, 64)
-    let waited = false
-    for (;;) {
-      const [[got]] = await this.query('SELECT GET_LOCK(?, 0)', [name])
-      if (Number(got) === 1) break
-      if (!waited) {
-        onWait()
-        waited = true
-      }
-      await sleep(500)
-    }
+    await acquire(
+      async () => Number((await this.query('SELECT GET_LOCK(?, 0)', [name]))[0][0]) === 1,
+      async () => {
+        const [r] = await this.query('SELECT user, host FROM information_schema.processlist WHERE id = IS_USED_LOCK(?)', [name])
+        return r && `${r[0]} from ${String(r[1]).replace(/:\d+$/, '')}`
+      },
+      o,
+    )
+    this.settings = await this.variables()
     return { release: async () => void (await this.query('SELECT RELEASE_LOCK(?)', [name]).catch(() => {})) }
+  }
+
+  private async variables(): Promise<Map<string, string>> {
+    return new Map((await this.query('SHOW SESSION VARIABLES')).map((r) => [String(r[0]), String(r[1])]))
+  }
+
+  /** The variables that changed. Resetting the connection itself would also give back the run lock. */
+  async resetSession(): Promise<void> {
+    await this.batch(`USE ${quote(this.database)}`)
+    if (!this.settings) return
+    // These follow what runs, or stand still once set (timestamp).
+    const own = /^(timestamp|insert_id|last_insert_id|identity|rand_seed\d|pseudo_.*|warning_count|error_count|statement_id|gtid_.*)$/
+    for (const [name, value] of await this.variables()) {
+      const was = this.settings.get(name)
+      if (was === undefined || was === value || own.test(name)) continue
+      // One that is the server's, not the session's, may have changed too: not ours to set.
+      await this.batch(`SET SESSION ${name} = ${/^-?\d+(\.\d+)?$/.test(was) ? was : lit(was)}`).catch(() => {})
+    }
   }
 
   async tableExists(table: string): Promise<boolean> {

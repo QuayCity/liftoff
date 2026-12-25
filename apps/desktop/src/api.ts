@@ -30,7 +30,7 @@ export type Project = {
 }
 export type Recent = { name: string; path: string; exists: boolean }
 export type EnvInput = { url: string; user: string | null; password: string | null; role: Role; allow_clean: boolean }
-export type ServerInfo = { version: string; user: string; database: string }
+export type ServerInfo = { version: string; user: string; database: string; /** e.g. the connection is not encrypted */ warning?: string }
 export type State = 'pending' | 'applied' | 'failed' | 'outdated' | 'ignored' | 'below_baseline' | 'missing' | 'baseline' | 'future' | 'excluded'
 export type MigrationInfo = {
   kind: 'versioned' | 'repeatable' | 'undo' | 'baseline'; version: string | null; description: string; script: string

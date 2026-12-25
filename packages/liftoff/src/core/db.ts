@@ -3,7 +3,7 @@
 // (runner.ts) has no engine-specific code. ENGINES lists them; engines.ts has their schema diffs.
 
 import type { Environment, LockMode } from './config.ts'
-import { configError, connectError, LiftoffError } from './errors.ts'
+import { configError, connectError, LiftoffError, lockTimeoutError } from './errors.ts'
 import { mysqlNeedsNoTransaction, needsNoTransaction, oracleNeedsNoTransaction, sqliteNeedsNoTransaction, tsqlNeedsNoTransaction } from './migration.ts'
 
 /** As liftoff.toml names it (`engine = "postgresql"`). */
@@ -11,7 +11,7 @@ export type EngineId = 'postgresql' | 'sqlserver' | 'mysql' | 'oracle' | 'sqlite
 /** As people read it. */
 export type EngineName = 'PostgreSQL' | 'SQL Server' | 'MySQL' | 'Oracle' | 'SQLite'
 
-export type ServerInfo = { version: string; user: string; database: string }
+export type ServerInfo = { version: string; user: string; database: string; /** e.g. that the connection is not encrypted */ warning?: string }
 
 /** One row of the history table, as the CLI prints it. */
 export type HistoryRow = {
@@ -87,16 +87,37 @@ export function activityRow(r: unknown[]): Activity {
 }
 
 /** A held run lock; give it back with `release`. */
-export type Held = { release(): Promise<void> }
+export type Held = {
+  release(): Promise<void>
+  /** A lease (PostgreSQL with lock = "table", SQLite): fails when another run took it over. */
+  check?(): Promise<void>
+}
+
+export type LockOptions = {
+  mode: LockMode
+  /** said once, with who holds the lock when the engine can tell */
+  onWait: (who?: string) => void
+  /** the lease could not be renewed */
+  onTrouble: (message: string) => void
+  /** seconds to wait before giving up; without it, as long as it takes */
+  timeout?: number
+  /** a second connection, where the lock needs one (a lease is renewed on it) */
+  reopen?: () => Promise<Conn>
+}
 
 export interface Conn {
   readonly engine: EngineName
+  /** something about this connection to warn about: it is not encrypted */
+  readonly notice?: string
   serverInfo(): Promise<ServerInfo>
+  /** Waits (polling) until no other run holds the lock on this database. Also notes the session's settings, for `resetSession`. */
+  lock(schema: string, table: string, o: LockOptions): Promise<Held>
   /**
-   * Waits (polling) until no other run holds the lock on this database. `reopen` gives a second
-   * connection where the lock needs one (the PostgreSQL lease is renewed on it).
+   * Puts the session's settings back to what they were at `lock`, so that what one script sets
+   * (a role, a search path, a database, a SET option) does not reach the next one or LiftOff's own
+   * history row. Works inside a transaction and keeps the run lock.
    */
-  lock(schema: string, table: string, mode: LockMode, onWait: () => void, reopen?: () => Promise<Conn>): Promise<Held>
+  resetSession(): Promise<void>
   /** A control statement or a whole batch as is: BEGIN, COMMIT, ROLLBACK, a script body. */
   batch(sql: string): Promise<void>
   /** A migration script: one batch (PostgreSQL), statement by statement outside a transaction, or GO batches (SQL Server). */
@@ -251,6 +272,46 @@ export function holderName(): string {
   const user = process.env.USERNAME ?? process.env.USER ?? ''
   const host = process.env.COMPUTERNAME ?? process.env.HOSTNAME ?? ''
   return `${user}@${host} pid ${process.pid} ${process.hrtime.bigint()}`
+}
+
+/** A lease's holder as people read it: without the timestamp. */
+export const holderText = (holder: unknown) => (typeof holder === 'string' ? holder.replace(/ \d+$/, '') : undefined)
+
+/** Tries every half second until `attempt` has the lock, or the time is up. */
+export async function acquire(attempt: () => Promise<boolean>, holder: () => Promise<string | undefined>, o: LockOptions): Promise<void> {
+  const who = () => holder().catch(() => undefined)
+  const started = Date.now()
+  for (let waited = false; !(await attempt()); await sleep(500)) {
+    if (!waited) o.onWait(await who())
+    waited = true
+    if (o.timeout !== undefined && Date.now() - started >= o.timeout * 1000) throw lockTimeoutError(o.timeout, await who())
+  }
+}
+
+/** Renews a lease every 30 s (`renew`: false when another run has it), and says once when that fails. Returns the stop. */
+export function keepRenewing(renew: () => Promise<boolean>, onTrouble: (message: string) => void): () => void {
+  let over = false
+  let said = false
+  const say = (m: string) => {
+    if (!over && !said) onTrouble(m)
+    said = true
+  }
+  const timer = setInterval(() => {
+    renew().then(
+      (ours) => (ours ? (said = false) : say('Another run took over the lock on this database; this run stops before its next script')),
+      (e) => say(`The lock on this database could not be renewed (${e instanceof Error ? e.message : e}); it lasts 2 minutes`),
+    )
+  }, 30_000)
+  return () => {
+    over = true
+    clearInterval(timer)
+  }
+}
+
+/** What to say about a connection that is not encrypted though nobody asked for that; nothing on this computer. */
+export function plainNotice(host: string): string | undefined {
+  if (/^(localhost|127(\.\d+){3}|::1|\/.*)$/i.test(host)) return undefined
+  return `The connection to ${host} is not encrypted: the server offers no TLS. Set sslmode=require in the URL to refuse that, or sslmode=disable if it is meant to be so`
 }
 
 export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))

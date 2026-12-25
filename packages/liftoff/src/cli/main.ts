@@ -27,7 +27,7 @@ import { createSample } from '../core/sample.ts'
 import { FlywayArgError, translate, type Adhoc } from './flyway-args.ts'
 import { serve } from '../host/serve.ts'
 
-const VERSION = '0.6.2'
+const VERSION = '0.7.0'
 
 type OptionSpec = { type: 'string' | 'boolean'; short?: string; multiple?: boolean; default?: string; help: string; value?: string }
 type Values = Record<string, string | boolean | string[] | undefined>
@@ -38,6 +38,7 @@ type Ctx = {
   env: string | undefined
   json: boolean
   placeholders: [string, string][]
+  lockTimeout?: number
   adhoc: Adhoc
 }
 
@@ -57,6 +58,7 @@ const GLOBAL: Record<string, OptionSpec> = {
   environment: { type: 'string', short: 'e', help: 'Environment from liftoff.toml to work on', value: 'NAME' },
   'output-type': { type: 'string', default: 'text', help: 'text or json', value: 'TYPE' },
   placeholder: { type: 'string', multiple: true, help: 'Value for a ${NAME} placeholder in the scripts, for this run (wins over liftoff.toml); repeatable', value: 'NAME=VALUE' },
+  'lock-timeout': { type: 'string', help: 'Give up (exit 16) when another run still holds the lock on the database after this many seconds; without it, wait', value: 'SECONDS' },
   help: { type: 'boolean', short: 'h', help: 'Show help' },
   version: { type: 'boolean', short: 'V', help: 'Show the version' },
 }
@@ -97,6 +99,7 @@ function load(ctx: Ctx): Config {
   } else {
     cfg = Config.load(ctx.root)
   }
+  cfg.lockTimeout = ctx.lockTimeout
   if (a.locations !== undefined) cfg.project.migrations = a.locations
   if (a.schemas !== undefined) cfg.project.schemas = a.schemas
   if (a.defaultSchema !== undefined) cfg.project.schemas = [a.defaultSchema, ...cfg.project.schemas.filter((s) => s !== a.defaultSchema)]
@@ -251,8 +254,9 @@ const COMMANDS: Record<string, Command> = {
       const [name, env] = load(ctx).pick(ctx.env)
       const c = await open(name, env)
       try {
+        if (c.notice) log('warn', c.notice)
         const s = await c.serverInfo()
-        return [s, `Connected to ${name}: ${s.database} as ${s.user} (${c.engine} ${s.version})`]
+        return [{ ...s, ...(c.notice && { warning: c.notice }) }, `Connected to ${name}: ${s.database} as ${s.user} (${c.engine} ${s.version})`]
       } finally {
         await c.close()
       }
@@ -943,11 +947,13 @@ async function main(argv: string[]): Promise<number> {
       if (i <= 0) throw new UsageError(`${p}: use NAME=VALUE`)
       return [p.slice(0, i), p.slice(i + 1)]
     })
+    if (v['lock-timeout'] !== undefined && !/^\d+$/.test(v['lock-timeout'] as string)) throw new UsageError('--lock-timeout must be a whole number of seconds')
     const ctx: Ctx = {
       root: path.resolve(str(v, 'project-dir')!),
       env: str(v, 'environment') ?? (adhoc.url !== undefined ? 'default' : undefined),
       json,
       placeholders,
+      lockTimeout: v['lock-timeout'] === undefined ? undefined : Number(v['lock-timeout']),
       adhoc,
     }
     const [result, text] = await command.run(ctx, v, extra[0])
