@@ -2,7 +2,7 @@
   "name": "liftoff",
   "displayName": "LiftOff: Database Migrations",
   "description": "Plain-SQL migrations, written from your dev database and run from VS Code.",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "publisher": "liftoff",
   "license": "MIT",
   "icon": "media/icon.png",
@@ -461,7 +461,8 @@
         "liftoff.cliPath": {
           "type": "string",
           "default": "",
-          "markdownDescription": "Path to the `liftoff` program. Leave empty to use the one that comes with the extension, or `liftoff` on your PATH."
+          "scope": "machine",
+          "markdownDescription": "Path to the `liftoff` program, set for this computer: a workspace cannot set it. Leave empty to use the one that comes with the extension, or `liftoff` on your PATH."
         },
         "liftoff.devEnvironment": {
           "type": "string",
@@ -499,5 +500,10 @@
   },
   "allowScripts": {
     "@vscode/vsce-sign": true
+  },
+  "overrides": {
+    "@vscode/vsce": {
+      "minimatch": "^11.0.23"
+    }
   }
 }

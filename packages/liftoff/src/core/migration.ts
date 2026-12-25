@@ -33,6 +33,9 @@ export function compareVersions(a: Version | undefined, b: Version | undefined):
   return 0
 }
 
+/** The same text for the same version: 1, 1.0 and 01 are one version. */
+export const versionKey = (v: Version) => v.parts.join('.')
+
 export const sameVersion = (a: Version | undefined, b: Version | undefined) => compareVersions(a, b) === 0 && !!a === !!b
 
 export type Script = {

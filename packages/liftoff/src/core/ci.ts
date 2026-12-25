@@ -129,8 +129,7 @@ function modelJob(cfg: Config, o: CiOptions, migrations: string): string {
   return y
 }
 
-/** A placeholder: point it at wherever the single-file `liftoff` for Linux is published. */
-export const DEFAULT_INSTALL = 'curl -fsSL -o liftoff https://github.com/QuayCity/liftoff/releases/latest/download/liftoff-linux-x64 && sudo install -m 755 liftoff /usr/local/bin/liftoff'
+export { DEFAULT_INSTALL } from './version.ts'
 
 /** `LIFTOFF_ENV_<NAME>_…` as the CLI reads it. */
 export const envVar = (env: string, field: string) => `LIFTOFF_ENV_${env.toUpperCase().replaceAll('-', '_')}_${field}`
@@ -163,6 +162,8 @@ export function githubActions(cfg: Config, o: CiOptions): string {
     `on:\n  push:\n    branches: [${yamlStr(o.branch)}]\n    paths: [${yamlStr(`${migrations}/**`)}, 'liftoff.toml']\n` +
     `  pull_request:\n    paths: [${withModel ? "'schema-model/**', " : ''}${yamlStr(`${migrations}/**`)}, 'liftoff.toml']\n` +
     '  workflow_dispatch:\n' +
+    // A job that writes (a script to commit, findings to upload) asks for that itself.
+    'permissions:\n  contents: read\n' +
     // Deployments queue up; pull-request checks run side by side.
     "concurrency:\n  group: liftoff-${{ github.event_name == 'pull_request' && github.ref || 'migrations' }}\n  cancel-in-progress: false\n" +
     'jobs:\n' +

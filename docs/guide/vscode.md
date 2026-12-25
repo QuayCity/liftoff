@@ -112,7 +112,7 @@ From the command palette (**Ctrl+Shift+P**), all starting with **LiftOff:**:
 
 | setting | default | what |
 | --- | --- | --- |
-| `liftoff.cliPath` | empty | the `liftoff` program to run. Empty: the one that comes with the extension, or `liftoff` on the PATH |
+| `liftoff.cliPath` | empty | the `liftoff` program to run. Set it in your user settings: a workspace cannot choose a program for your computer. Empty: the one that comes with the extension, or `liftoff` on the PATH |
 | `liftoff.devEnvironment` | empty | the environment you change by hand. Empty: the first with role `dev` |
 | `liftoff.checkModelOnSave` | off | check that the schema model builds each time a file in `schema-model/` is saved |
 | `liftoff.generateUndo` | off | also write the undo script when generating from the schema model |

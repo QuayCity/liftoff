@@ -22,12 +22,12 @@ import { asLiftoffError, configError, driftError, LiftoffError, modelAheadError 
 import * as flyway from '../core/flyway.ts'
 import * as model from '../core/model.ts'
 import * as rules from '../core/rules.ts'
+import { VERSION } from '../core/version.ts'
 import * as runner from '../core/runner.ts'
 import { createSample } from '../core/sample.ts'
 import { FlywayArgError, translate, type Adhoc } from './flyway-args.ts'
 import { serve } from '../host/serve.ts'
 
-const VERSION = '0.7.0'
 
 type OptionSpec = { type: 'string' | 'boolean'; short?: string; multiple?: boolean; default?: string; help: string; value?: string }
 type Values = Record<string, string | boolean | string[] | undefined>

@@ -2,8 +2,9 @@
 // from the code. Run from packages/liftoff: node scripts/cli-reference.ts
 import { execFileSync } from 'node:child_process'
 import * as fs from 'node:fs'
+import { VERSION } from '../src/core/version.ts'
 
-const help = (...args: string[]) => execFileSync(process.execPath, ['src/cli/main.ts', ...args, '--help'], { encoding: 'utf8' })
+const help = (...args: string[]) => execFileSync(process.execPath, ['src/cli/main.ts', ...args, '--help'], { encoding: 'utf8' }).replaceAll(`/v${VERSION}/`, '/v<this version>/')
 
 const GROUPS: [string, string[]][] = [
   ['Projects and settings', ['init', 'settings', 'project', 'test-connection', 'create-scratch']],
@@ -21,7 +22,7 @@ const missing = listed.filter((c) => !grouped.includes(c))
 if (missing.length) throw new Error(`add these commands to a group: ${missing.join(', ')}`)
 
 /** The options every command takes are listed once, at the top. */
-const GLOBAL = /^\s+(-C, --project-dir|-e, --environment|--output-type|--placeholder|-h, --help|-V, --version)\b/
+const GLOBAL = /^\s+(-C, --project-dir|-e, --environment|--output-type|--placeholder|--lock-timeout|-h, --help|-V, --version)\b/
 
 let md = `# Command reference
 
@@ -36,6 +37,7 @@ Every command and option, as \`liftoff <command> --help\` prints them. This page
 | \`-e, --environment <NAME>\` | the environment to work on |
 | \`--output-type <TYPE>\` | \`text\` (default) or \`json\`: one JSON object on stdout, progress on stderr |
 | \`--placeholder <NAME=VALUE>\` | a value for \`\${NAME}\` in the scripts, for this run; repeatable |
+| \`--lock-timeout <SECONDS>\` | give up (exit 16) when another run still holds the lock on the database after this many seconds; without it, wait |
 | \`-h, --help\` | the command's help |
 | \`-V, --version\` | the program's version |
 

@@ -4,6 +4,9 @@
 #   LiftOff-Setup-<version>.exe, LiftOff-<version>-x86_64.AppImage  the desktop app (Windows, Linux)
 #   LiftOff-<version>-win-x64.zip                                   the desktop app unpacked: what an installed app updates from
 # No desktop app for macOS: unsigned, Gatekeeper blocks it, and signing needs a paid Apple account.
+#   SHA256SUMS                                                      the checksum of every file above
+# Every file also gets a signed build attestation (gh attestation verify <file> --repo QuayCity/liftoff),
+# and a published release cannot be changed any more (immutable releases, in the repository's settings).
 # The tag has to match the version in the code (see the first job), so a release says what it is,
 # and CHANGELOG.md needs a "## <version>" section: that section is the release's notes.
 # Run it by hand (Actions > Release > Run workflow) for a dry run: everything is built, nothing published.
@@ -23,16 +26,16 @@ jobs:
     if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Compare
         run: |
           tag="${GITHUB_REF_NAME#v}"
-          cli=$(sed -n "s/^const VERSION = '\(.*\)'$/\1/p" packages/liftoff/src/cli/main.ts)
+          cli=$(sed -n "s/^export const VERSION = '\(.*\)'$/\1/p" packages/liftoff/src/core/version.ts)
           core=$(node -p "require('./packages/liftoff/package.json').version")
           ext=$(node -p "require('./apps/vscode/package.json').version")
           app=$(node -p "require('./apps/desktop/package.json').version")
           echo "tag $tag, CLI $cli, packages/liftoff $core, apps/vscode $ext, apps/desktop $app"
-          [ "$tag" = "$cli" ] && [ "$tag" = "$core" ] && [ "$tag" = "$ext" ] && [ "$tag" = "$app" ] || { echo "::error::set the version to $tag in main.ts and the three package.json files"; exit 1; }
+          [ "$tag" = "$cli" ] && [ "$tag" = "$core" ] && [ "$tag" = "$ext" ] && [ "$tag" = "$app" ] || { echo "::error::set the version to $tag in src/core/version.ts and the three package.json files"; exit 1; }
           awk -v v="$tag" '/^## /{p = ($2 == v); next} p' CHANGELOG.md | grep -q '[^[:space:]]' || { echo "::error::write the release notes: a '## $tag' section in CHANGELOG.md"; exit 1; }
 
   build:
@@ -51,8 +54,8 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: npm
@@ -82,7 +85,7 @@ jobs:
         run: npm ci && npm run build && npm run build:electron && npx electron-builder --publish never
       - name: Name the CLI for the release
         run: cp packages/liftoff/build/${{ matrix.exe }} liftoff-${{ matrix.name }}${{ matrix.ext }}
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-${{ matrix.name }}
           path: |
@@ -96,21 +99,36 @@ jobs:
   publish:
     name: Publish the release
     needs: build
-    if: github.ref_type == 'tag'
+    # On a dry run up to the checksums, so that part is tried out too.
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: dist
           merge-multiple: true
+      # Side by side: the checksum file has names only, as people have the files in one folder.
+      - name: The checksums
+        run: |
+          mkdir files
+          find dist -type f -exec mv -t files {} +
+          cd files && sha256sum * > ../SHA256SUMS && mv ../SHA256SUMS . && cat SHA256SUMS
+      - name: Attest that this workflow built them
+        if: github.ref_type == 'tag'
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: files/SHA256SUMS
       - name: The release notes, from CHANGELOG.md
+        if: github.ref_type == 'tag'
         run: awk -v v="${GITHUB_REF_NAME#v}" '/^## /{p = ($2 == v); next} p' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
       - name: Create the GitHub release
+        if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
-        # Every file, wherever it sits: the installers keep their apps/desktop/release/ folders.
         # The notes come first; GitHub adds the link to the full list of commits after them.
-        run: find dist -type f -print0 | xargs -0 gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "LiftOff $GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/notes.md" --generate-notes
+        run: gh release create "$GITHUB_REF_NAME" files/* --repo "$GITHUB_REPOSITORY" --title "LiftOff $GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/notes.md" --generate-notes

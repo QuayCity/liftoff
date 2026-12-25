@@ -64,7 +64,7 @@ The workflow:
 | `--no-checks` | leave out `validate` and the drift check |
 | `--model check` | pull requests that change `schema-model/` must include the migration script (`check --model`) |
 | `--model generate` | pull requests that change `schema-model/` get the script written and committed to them |
-| `--install <command>` | how the runner installs `liftoff` (default: download the Linux build from the latest release) |
+| `--install <command>` | how the runner installs `liftoff` (default: download the Linux build of the version that wrote the file, and check it against the release's checksums) |
 | `--write`, `--force` | write the file; replace an existing one |
 
 ### Secrets
