@@ -242,7 +242,7 @@ export function ConnectionDialog({ open, onOpenChange, project, editing, default
           <div className="grid grid-cols-2 gap-4">
             {signIn.user && <Field label={signIn.user} help={signIn.userHelp} error={userError || undefined}>{(a) => <Input {...a} value={user} onChange={(e) => setUser(e.target.value)} autoComplete="off" />}</Field>}
             {signIn.password && (
-              <Field label={signIn.password} help={editing?.has_password ? `Leave empty to keep the saved ${signIn.password.toLowerCase()}.` : undefined}>
+              <Field label={signIn.password} help={editing?.has_password ? `Leave empty to keep the saved ${signIn.password.toLowerCase()}. For another server or database, enter it again.` : undefined}>
                 {(a) => <PasswordInput {...a} value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="new-password" />}
               </Field>
             )}

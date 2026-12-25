@@ -131,4 +131,22 @@ test('the runner on SQL Server', { skip: !base && 'set LIFTOFF_TEST_MSSQL' }, as
     ),
   )
   assert.equal((await runner.migrate(cfg, 'dev')).applied.length, 5, 'a cleaned database takes every script again')
+
+  // A COMMIT of its own ends LiftOff's transaction: fine when the script works, failed when it does not.
+  p.write('V90__own.sql', 'CREATE TABLE dbo.own_a (id int);\nCOMMIT;\nCREATE TABLE dbo.own_b (id int);\n')
+  await runner.migrate(cfg, 'test')
+  assert.equal(await state('test', 'V90__own.sql'), 'applied')
+  p.write('V91__half.sql', 'CREATE TABLE dbo.own_c (id int);\nCOMMIT;\nINSERT INTO dbo.no_such_table VALUES (1);\n')
+  await assert.rejects(runner.migrate(cfg, 'test'), /no_such_table/)
+  assert.equal(await state('test', 'V91__half.sql'), 'failed')
+  assert.ok(await succeeds(cfg, 'test', "IF OBJECT_ID(N'dbo.own_c') IS NULL THROW 50000, 'gone', 1;"))
+  await runner.repair(cfg, 'test')
+  p.remove('V91__half.sql')
+  // One left open outside LiftOff's transaction is rolled back, and the failure recorded.
+  p.write('V91__open.sql', 'ALTER DATABASE CURRENT SET RECOVERY SIMPLE;\nGO\nBEGIN TRAN;\nCREATE TABLE dbo.own_d (id int);\nGO\nINSERT INTO dbo.no_such_table VALUES (1);\n')
+  await assert.rejects(runner.migrate(cfg, 'test'), /no_such_table/)
+  assert.equal(await state('test', 'V91__open.sql'), 'failed')
+  assert.ok(await succeeds(cfg, 'test', "IF OBJECT_ID(N'dbo.own_d') IS NOT NULL THROW 50000, 'kept', 1;"))
+  await runner.repair(cfg, 'test')
+  p.remove('V91__open.sql')
 })

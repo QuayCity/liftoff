@@ -25,6 +25,8 @@ export type Project = {
   has_scripts: boolean
   /** e.g. the numbering nearing 9999 */
   notes: string[]
+  /** SQL files in the migrations folder that never run, by their names */
+  misnamed: string | null
 }
 export type Recent = { name: string; path: string; exists: boolean }
 export type EnvInput = { url: string; user: string | null; password: string | null; role: Role; allow_clean: boolean }
@@ -406,7 +408,7 @@ const emit = (level: LogEvent['level'], message: string) => logListeners.forEach
 
 const fake = {
   project: {
-    root: 'C:/repos/shop-db', name: 'shop-db', engine: 'postgresql', schemas: ['public'], migrations: 'migrations', history_table: 'liftoff_schema_history', filters: [], lock: 'advisory' as LockMode, has_scripts: true, notes: [],
+    root: 'C:/repos/shop-db', name: 'shop-db', engine: 'postgresql', schemas: ['public'], migrations: 'migrations', history_table: 'liftoff_schema_history', filters: [], lock: 'advisory' as LockMode, has_scripts: true, notes: [], misnamed: null as string | null,
     environments: [
       { name: 'local', role: 'dev', url: 'postgres://me@localhost:5432/shop', user: null, has_password: true, allow_clean: false, shared: true },
       { name: 'staging', role: 'test', url: 'postgres://deploy@staging.internal:5432/shop', user: null, has_password: true, allow_clean: false, shared: true },
@@ -432,7 +434,7 @@ const fake = {
   gitRejectPush: new URLSearchParams(location.search).has('rejectpush'),
   notGit: new URLSearchParams(location.search).has('nogit'),
 }
-const fakeProject = (): Project => ({ ...fake.project, has_scripts: !new URLSearchParams(location.search).has('noscripts'), notes: new URLSearchParams(location.search).has('nearlimit') ? ['the scripts have reached version 9991; rebaseline with a restart (liftoff rebaseline --restart) so the numbering starts again at 0001'] : [] })
+const fakeProject = (): Project => ({ ...fake.project, has_scripts: !new URLSearchParams(location.search).has('noscripts'), notes: new URLSearchParams(location.search).has('nearlimit') ? ['the scripts have reached version 9991; rebaseline with a restart (liftoff rebaseline --restart) so the numbering starts again at 0001'] : [], misnamed: new URLSearchParams(location.search).has('misnamed') ? "not run, as the name is not a migration's: V3_typo.sql. Names look like V0001__add_orders.sql (capital V, two underscores), R__view.sql, U0001__add_orders.sql or after-migrate.sql" : null })
 const fakeSample = (folder: string): Project => ({ ...fakeProject(), root: `${folder}/liftoff-sample`, name: 'shop-sample', environments: [] })
 const fakeInfo = (env: string): MigrationInfo[] => [
   ...fake.scripts.map(([version, description], i): MigrationInfo => {

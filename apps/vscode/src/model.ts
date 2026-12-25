@@ -25,6 +25,8 @@ export type Project = {
   has_scripts?: boolean
   /** e.g. the numbering nearing 9999 */
   notes?: string[]
+  /** SQL files in the migrations folder that never run, by their names */
+  misnamed?: string | null
 }
 
 export type State =

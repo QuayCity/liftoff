@@ -9,7 +9,8 @@ import type { Config, Environment } from './config.ts'
 import { BaselineDiffersError, configError, DbError, MigrationError, notBaselinedError, validateError } from './errors.ts'
 import { activityTable, dialect, open, type Conn, type EngineName, type Held, type HistoryRow } from './db.ts'
 import { run as git } from './git.ts'
-import { applyPlaceholders, compareVersions, holds, isFor, parseExpression, parseVersion, scan, scanCallbacks, versionNote, type Callback, type Event, type Kind, type Script, type Version } from './migration.ts'
+import { applyPlaceholders, compareVersions, holds, isFor, parseExpression, misnamedNote, parseVersion, scan, scanCallbacks, versionNote, type Callback, type Event, type Kind, type Script, type Version } from './migration.ts'
+import { ownTransaction } from './rules.ts'
 
 export type State =
   | 'pending'
@@ -188,8 +189,10 @@ async function withEnv<T>(cfg: Config, envName: string | undefined, work: (c: Co
   }
 }
 
-export async function info(cfg: Config, envName: string | undefined): Promise<MigrationInfo[]> {
+export async function info(cfg: Config, envName: string | undefined, log: Log = quiet): Promise<MigrationInfo[]> {
   const scripts = scan(cfg.migrationsDir())
+  const misnamed = misnamedNote(cfg.migrationsDir())
+  if (misnamed) log('warn', misnamed)
   return withEnv(cfg, envName, async (c, name, env) => compute(scripts, await c.readHistory(cfg.historySchema(), cfg.project.history_table), targetOf(cfg, name, env)))
 }
 
@@ -349,6 +352,9 @@ export async function migrate(cfg: Config, envName: string | undefined, opts: Mi
   const callbacks = scanCallbacks(cfg.migrationsDir())
   const note = versionNote(scripts)
   if (note) log('warn', note)
+  // A check rebuilds the scratch database several times: said for the real environment only.
+  const misnamed = cfg.pick(envName)[1].role === 'scratch' ? undefined : misnamedNote(cfg.migrationsDir())
+  if (misnamed) log('warn', misnamed)
   // Placeholder values are checked before anything runs (an unset variable fails here).
   if (cfg.usesPlaceholders()) cfg.placeholders(cfg.pick(envName)[0])
   return withEnv(cfg, envName, async (c, name, env) => {
@@ -490,7 +496,7 @@ async function smartBaseline(cfg: Config, c: Conn, name: string, b: Script, type
     log('info', `${name}: creating what it lacks of ${b.fileName}: ${missing.map((x) => x.id).join(', ')}`)
     const sql = d.renderScript(`-- What '${name}' lacked of ${b.fileName}`, missing)
     try {
-      await runScript(c, b, sql, !dialect[c.engine].needsNoTransaction(sql), schema, table, type)
+      await runScript(c, b, sql, modeOf(c.engine, sql), schema, table, type)
     } catch (e) {
       throw new MigrationError(b.fileName, failure(e))
     }
@@ -519,9 +525,9 @@ async function runCallbacks(c: Conn, cfg: Config, name: string, callbacks: Callb
   for (const cb of callbacks) {
     log('info', `Running ${cb.fileName} (${cb.event})`)
     const sql = sqlFor(cfg, name, cb)
-    const transactional = !dialect[c.engine].needsNoTransaction(sql)
+    const mode = modeOf(c.engine, sql)
     try {
-      await transact(c, transactional, () => c.script(sql, transactional))
+      await transact(c, mode, () => c.script(sql, mode.transactional))
     } catch (e) {
       throw new MigrationError(cb.fileName, failure(e))
     }
@@ -611,7 +617,7 @@ async function migrateLocked(
     log('info', `Empty database: building it from ${b.fileName}`)
     const t = Date.now()
     try {
-      await runScript(c, b, sqlFor(cfg, name, b), !dialect[c.engine].needsNoTransaction(b.sql), schema, table, 'SQL_BASELINE')
+      await runScript(c, b, sqlFor(cfg, name, b), modeOf(c.engine, b.sql), schema, table, 'SQL_BASELINE')
     } catch (e) {
       throw new MigrationError(b.fileName, failure(e))
     }
@@ -634,7 +640,9 @@ async function migrateLocked(
   let ddlNoted = false
   for (const i of todo) {
     const s = scripts.find((s) => s.fileName === i.script)!
-    const transactional = !dialect[c.engine].needsNoTransaction(s.sql)
+    const mode = modeOf(c.engine, s.sql)
+    const { transactional, own } = mode
+    if (own) log('warn', `${s.fileName} has transaction statements of its own (COMMIT, ROLLBACK); if it fails, what it committed stays`)
     if (!transactional && dialect[c.engine].ddlCommits) {
       // Said once: on such an engine nearly every script has DDL.
       if (!ddlNoted) log('info', `${c.engine} commits DDL at once: if a script with DDL fails part-way, what ran stays (repair, then fix the script)`)
@@ -644,16 +652,17 @@ async function migrateLocked(
     log('info', `Running ${s.fileName}`)
     const t = Date.now()
     try {
-      await runScript(c, s, sqlFor(cfg, name, s), transactional, schema, table, 'SQL')
+      await runScript(c, s, sqlFor(cfg, name, s), mode, schema, table, 'SQL')
     } catch (e) {
-      // Partial changes may remain: record the failure so `repair` is required.
-      if (!transactional) await record(c, s, Date.now() - t, false, schema, table, 'SQL')
-      log('warn', `${s.fileName} failed${transactional ? '; rolled back' : ''}`)
+      // Partial changes may remain: record the failure so `repair` is required. The script's own
+      // error is what the caller sees, also when this cannot be written (a dropped connection).
+      if (!transactional || own) await record(c, s, Date.now() - t, false, schema, table, 'SQL').catch((x) => log('warn', `the failure of ${s.fileName} could not be recorded: ${failure(x)}`))
+      log('warn', `${s.fileName} failed${own ? '; what it committed itself stays' : transactional ? '; rolled back' : ''}`)
       throw new MigrationError(s.fileName, failure(e))
     }
     const ms = Date.now() - t
     log('info', `Applied ${s.fileName} in ${ms} ms`)
-    result.applied.push({ script: s.fileName, version: s.version?.text ?? null, execution_time_ms: ms, transactional })
+    result.applied.push({ script: s.fileName, version: s.version?.text ?? null, execution_time_ms: ms, transactional: transactional && !own })
     await run('after-each-script')
   }
 }
@@ -664,27 +673,56 @@ function failure(e: unknown): string {
   return e instanceof Error ? e.message : String(e)
 }
 
-async function runScript(c: Conn, s: Script, sql: string, transactional: boolean, schema: string, table: string, type: string): Promise<void> {
-  const t = Date.now()
-  // One transaction for the script and its history row: both land or neither does.
-  await transact(c, transactional, async () => {
-    await c.script(sql, transactional)
-    await record(c, s, Date.now() - t, true, schema, table, type)
-  })
+/**
+ * How a script runs. `transactional`: in a transaction LiftOff opens. `own`: in one, but the
+ * script ends it by itself (a COMMIT of its own), so a failure may leave part of it behind.
+ */
+type Mode = { transactional: boolean; own: boolean }
+
+function modeOf(engine: EngineName, sql: string): Mode {
+  const d = dialect[engine]
+  const transactional = !d.needsNoTransaction(sql)
+  const words = transactional ? ownTransaction(sql, d.id) : []
+  // SQL Server: a ROLLBACK (usually in a CATCH block) undoes LiftOff's transaction too, so nothing stays.
+  return { transactional, own: d.id === 'sqlserver' ? words.some((w) => w.word === 'COMMIT') : words.length > 0 }
 }
 
-/** Runs `work` in a transaction (rolled back when it fails), or as it is. */
-async function transact(c: Conn, transactional: boolean, work: () => Promise<void>): Promise<void> {
-  if (!transactional) return work()
-  await c.batch(dialect[c.engine].begin)
+async function runScript(c: Conn, s: Script, sql: string, mode: Mode, schema: string, table: string, type: string): Promise<void> {
+  const t = Date.now()
+  // One transaction for the script and its history row: both land or neither does.
+  await transact(
+    c,
+    mode,
+    () => c.script(sql, mode.transactional),
+    () => record(c, s, Date.now() - t, true, schema, table, type),
+  )
+}
+
+/**
+ * Runs a script and then `after` (its history row) in one transaction, rolled back when either
+ * fails. Outside a transaction, one the script itself left open is ended before anything else is
+ * written on the connection: committed after a success, rolled back after a failure. The row would
+ * otherwise be written inside it, and lost with it.
+ */
+async function transact(c: Conn, mode: Mode, script: () => Promise<void>, after: () => Promise<void> = async () => {}): Promise<void> {
+  if (mode.transactional) await c.batch(dialect[c.engine].begin)
   try {
-    await work()
+    await script()
+    if (!mode.transactional) await commit(c, true)
+    await after()
+    if (mode.transactional) await commit(c, mode.own)
   } catch (e) {
-    // On SQL Server XACT_ABORT may have rolled back already; then this one just fails.
+    // There may be nothing to roll back: on SQL Server XACT_ABORT did it already.
     await c.batch('ROLLBACK').catch(() => {})
     throw e
   }
-  await c.batch('COMMIT')
+}
+
+/** COMMIT; with `mayBeEnded`, SQLite's and SQL Server's error that no transaction is open is not one. */
+async function commit(c: Conn, mayBeEnded: boolean): Promise<void> {
+  await c.batch('COMMIT').catch((e) => {
+    if (!mayBeEnded || !(e instanceof DbError && (e.dbCode === '3902' || /no transaction is active/.test(e.detail)))) throw e
+  })
 }
 
 function record(c: Conn, s: Script, ms: number, success: boolean, schema: string, table: string, type: string): Promise<void> {
@@ -694,7 +732,7 @@ function record(c: Conn, s: Script, ms: number, success: boolean, schema: string
 /** Runs the U script of the latest applied version and records it; that version is pending again. */
 export async function undo(cfg: Config, envName: string | undefined, log: Log = quiet): Promise<Applied> {
   return withSession(cfg, envName, log, 'undo', async (s) => {
-    const infos = compute(s.scripts, s.rows)
+    const infos = compute(s.scripts, s.rows, s.target)
     validate(infos, {})
     const latest = infos
       .filter((i) => i.kind === 'versioned' && i.state === 'applied')
@@ -704,20 +742,20 @@ export async function undo(cfg: Config, envName: string | undefined, log: Log = 
     const v = parseVersion(latest.version!)
     const u = s.scripts.find((x) => x.kind === 'undo' && compareVersions(x.version, v) === 0)
     if (!u) throw validateError(`${latest.script} has no undo script (U${latest.version}__….sql)`)
-    const transactional = !dialect[s.c.engine].needsNoTransaction(u.sql)
+    const mode = modeOf(s.c.engine, u.sql)
     await s.callbacks('before-undo')
     log('info', `Undoing ${latest.script} with ${u.fileName}`)
     s.audit.scripts = () => [u.fileName]
     const t = Date.now()
     try {
-      await runScript(s.c, u, sqlFor(cfg, s.name, u), transactional, s.schema, s.table, 'UNDO_SQL')
+      await runScript(s.c, u, sqlFor(cfg, s.name, u), mode, s.schema, s.table, 'UNDO_SQL')
     } catch (e) {
       throw new MigrationError(u.fileName, failure(e))
     }
     const ms = Date.now() - t
     await s.callbacks('after-undo')
     log('info', `Undid ${latest.script} in ${ms} ms; it is pending again`)
-    return { script: u.fileName, version: latest.version, execution_time_ms: ms, transactional }
+    return { script: u.fileName, version: latest.version, execution_time_ms: ms, transactional: mode.transactional && !mode.own }
   })
 }
 
@@ -733,14 +771,14 @@ export function validate(infos: MigrationInfo[], opts: MigrateOptions): void {
   if (problems.length) throw validateError(problems.join('\n'))
 }
 
-export async function validateEnv(cfg: Config, envName: string | undefined): Promise<MigrationInfo[]> {
-  const infos = await info(cfg, envName)
+export async function validateEnv(cfg: Config, envName: string | undefined, log: Log = quiet): Promise<MigrationInfo[]> {
+  const infos = await info(cfg, envName, log)
   validate(infos, {})
   return infos
 }
 
 /** A locked connection with the history table in place; `audit` is what the activity table gets; `callbacks` runs an event's callbacks. */
-type Session = { c: Conn; name: string; schema: string; table: string; scripts: Script[]; rows: HistoryRow[]; audit: Audit; callbacks: (event: Event) => Promise<void> }
+type Session = { c: Conn; name: string; target: Target; schema: string; table: string; scripts: Script[]; rows: HistoryRow[]; audit: Audit; callbacks: (event: Event) => Promise<void> }
 
 /** The callbacks of the migrations folder, as a runner for one environment's events. */
 function callbacksFor(cfg: Config, c: Conn, name: string, env: Environment, log: Log): (event: Event) => Promise<void> {
@@ -759,7 +797,7 @@ async function withSession<T>(cfg: Config, envName: string | undefined, log: Log
     try {
       return await audited(c, cfg, log, a, async () => {
         await c.ensureHistory(schema, table)
-        return work({ c, name, schema, table, scripts, rows: await c.readHistory(schema, table), audit: a, callbacks })
+        return work({ c, name, target: targetOf(cfg, name, env), schema, table, scripts, rows: await c.readHistory(schema, table), audit: a, callbacks })
       })
     } finally {
       await held.release()
@@ -844,8 +882,7 @@ export async function clean(cfg: Config, envName: string | undefined, log: Log =
  */
 export async function markApplied(cfg: Config, envName: string | undefined, script: string, log: Log = quiet): Promise<void> {
   await withSession(cfg, envName, log, 'mark-applied', async (s) => {
-    const env = cfg.pick(s.name)[1]
-    const i = compute(s.scripts, s.rows, { name: s.name, role: env.role }).find((i) => i.script === script)
+    const i = compute(s.scripts, s.rows, s.target).find((i) => i.script === script)
     if (!i) throw configError(`no script named ${script} in the migrations folder`)
     if (i.state !== 'pending' && i.state !== 'outdated') throw validateError(`${script} is ${i.state.replaceAll('_', '')} on ${s.name}; only pending scripts can be recorded`)
     await record(s.c, s.scripts.find((x) => x.fileName === script)!, 0, true, s.schema, s.table, 'SQL')

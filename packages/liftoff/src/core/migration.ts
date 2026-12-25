@@ -159,6 +159,22 @@ export function scanCallbacks(dir: string): Callback[] {
   return out.sort((a, b) => (a.fileName < b.fileName ? -1 : a.fileName > b.fileName ? 1 : 0))
 }
 
+/** The SQL files under `dir` that never run, since their names are neither a script's nor a callback's. */
+export function misnamed(dir: string): string[] {
+  const files = fs.existsSync(dir) ? (fs.readdirSync(dir, { recursive: true, withFileTypes: true }) as fs.Dirent[]) : []
+  return files
+    .filter((f) => f.isFile() && /\.sql$/i.test(f.name) && !parseName(f.name) && !callbackEvent(f.name))
+    .map((f) => path.relative(dir, path.join(f.parentPath, f.name)).replaceAll('\\', '/'))
+    .sort()
+}
+
+/** `misnamed` as a warning; undefined when every SQL file has a name LiftOff reads. */
+export function misnamedNote(dir: string): string | undefined {
+  const files = misnamed(dir)
+  if (!files.length) return undefined
+  return `not run, as the name is not a migration's: ${files.join(', ')}. Names look like V0001__add_orders.sql (capital V, two underscores), R__view.sql, U0001__add_orders.sql or after-migrate.sql`
+}
+
 /** The `-- liftoff:for` and `-- liftoff:topic` lines of a script, checked. */
 function marks(sql: string, file: string): Pick<Script, 'for' | 'topics'> {
   const out: Pick<Script, 'for' | 'topics'> = {}

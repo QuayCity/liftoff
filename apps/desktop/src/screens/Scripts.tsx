@@ -79,6 +79,11 @@ export function Scripts({ project }: { project: Project }) {
           toast({ tone: 'success', title: `Created ${name}` })
           load(name)
         }} />
+      {project.misnamed && (
+        <div className="px-6 pt-4">
+          <InlineAlert tone="warning" title="SQL files that never run">{project.misnamed}</InlineAlert>
+        </div>
+      )}
       {project.notes.map((n) => (
         <div key={n} className="px-6 pt-4">
           <InlineAlert tone="warning" title="Time for a rebaseline" action={<Button size="sm" onClick={() => setSquashing(true)}>Rebaseline…</Button>}>{n}</InlineAlert>

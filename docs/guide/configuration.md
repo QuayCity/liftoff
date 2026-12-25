@@ -239,6 +239,15 @@ A password never goes into `liftoff.toml`. You have three choices:
 3. **`liftoff.user.toml`**, which git ignores. Used when there is no keychain (a CI runner, a
    server without a desktop). `LIFTOFF_NO_KEYRING=1` switches the keychain off.
 
+A password written in the URL of an environment you save in the apps is taken out of it and stored
+the same way. A `${env.X}` in the URL stays.
+
+A stored password belongs to the server and database it was entered for. When the environment's URL
+names another one, after a pull for instance, LiftOff does not send the password there and asks for
+it again. In `liftoff.user.toml` the line `password_for` holds that server; a password you write
+there by hand, without that line, is used for whatever the URL says. A keychain password saved
+before version 0.6.2 is tied to the server it is first used for.
+
 ## Environment variables
 
 ### Overriding an environment

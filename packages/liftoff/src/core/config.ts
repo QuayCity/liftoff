@@ -4,6 +4,7 @@
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { parse, stringify } from 'smol-toml'
+import { defaultPort } from './connection.ts'
 import { engineById, type EngineId } from './db.ts'
 import { configError } from './errors.ts'
 import { keychainDelete, keychainEnabled, keychainGet, keychainSet } from './keychain.ts'
@@ -48,6 +49,8 @@ export type Environment = {
   url: string
   user?: string
   password?: string
+  /** The server a stored password is for (serverOf); once loaded, set only when it is not this one, so the password was left out. */
+  savedFor?: string
   role: Role
   /** `clean` and scratch rebuilds are refused unless this is true (scratch databases imply it) */
   allow_clean: boolean
@@ -120,7 +123,15 @@ export class Config {
         if (v !== undefined) env[key] = tryInterpolate(v)
       }
       env.url = anchored(root, env.url)
-      env.password ??= keychainGet(root, name)
+      const server = serverOf(env.url)
+      const fromVariable = process.env[`${variablePrefix(name)}PASSWORD`] !== undefined
+      if (env.savedFor !== undefined && (fromVariable || env.savedFor === server)) env.savedFor = undefined
+      if (env.savedFor !== undefined) env.password = undefined
+      if (env.password === undefined) {
+        const stored = keychainGet(root, name, server)
+        env.password = stored.password
+        env.savedFor = stored.password === undefined ? (stored.savedFor ?? env.savedFor) : undefined
+      }
       environments.set(name, env)
     }
     // Environments that exist only as variables: a CI job's throwaway database
@@ -249,6 +260,7 @@ function toEnvironment(name: string, t: Record<string, unknown>): Environment {
     url: str(t.url, `environments.${name}.url`),
     user: t.user === undefined ? undefined : str(t.user, `environments.${name}.user`),
     password: t.password === undefined ? undefined : str(t.password, `environments.${name}.password`),
+    savedFor: typeof t.password_for === 'string' ? t.password_for : undefined,
     role: role as Role,
     allow_clean: t.allow_clean === true,
     placeholders: t.placeholders === undefined ? {} : stringMap(t.placeholders, `environments.${name}.placeholders`),
@@ -340,17 +352,22 @@ export type PasswordStore = 'none' | 'keychain' | 'user_file'
 /**
  * Writes one environment into the project file (shared) or the user file (private). A password
  * goes to the OS keychain when there is one, else to the git-ignored user file; never to the
- * shared project file.
+ * shared project file. One inside the URL is stored the same way. The server it is for is noted
+ * with it, so that it is not sent to another one when liftoff.toml changes.
  */
 export function saveEnvironment(root: string, name: string, env: Environment, shared: boolean, useKeychain = keychainEnabled()): PasswordStore {
   if (!/^[A-Za-z0-9_-]+$/.test(name)) throw configError('environment names use letters, digits, - and _ only')
-  let password = env.password
+  const parts = splitPassword(env.url)
+  const inUrl = parts.password?.includes('${env.') ? undefined : parts.password
+  const url = inUrl === undefined ? env.url : parts.url
+  const server = serverOf(tryInterpolate(url))
+  let password = env.password ?? inUrl
   let store: PasswordStore = 'none'
   // `${env.X}` is a reference, not a secret: it goes to a file, where it is expanded (the keychain would keep the text as is).
   const reference = password?.includes('${env.') ?? false
   if (reference) store = 'user_file'
   if (password !== undefined && !reference) {
-    if (useKeychain && keychainSet(root, name, password)) {
+    if (useKeychain && keychainSet(root, name, password, server)) {
       password = undefined
       store = 'keychain'
       removeUserPassword(root, name)
@@ -359,7 +376,7 @@ export function saveEnvironment(root: string, name: string, env: Environment, sh
     }
   }
   const order = env.order ?? placeOf(root, name, env.role)
-  const t: Record<string, unknown> = { url: env.url }
+  const t: Record<string, unknown> = { url }
   if (env.user !== undefined) t.user = env.user
   if (password !== undefined && !shared) t.password = password
   t.role = env.role
@@ -379,6 +396,9 @@ export function saveEnvironment(root: string, name: string, env: Environment, sh
     const userFile = path.join(root, USER_FILE)
     const user = fs.existsSync(userFile) ? readTable(userFile) : {}
     merge(user, { environments: { [name]: { password } } })
+    const mine = envTable(user, name)!
+    if (reference) delete mine.password_for
+    else mine.password_for = server
     writeTable(userFile, user)
   }
   return store
@@ -435,6 +455,7 @@ function removeUserPassword(root: string, name: string): void {
   const env = (table.environments as Record<string, Record<string, unknown>> | undefined)?.[name]
   if (env && 'password' in env) {
     delete env.password
+    delete env.password_for
     writeTable(file, table)
   }
 }
@@ -462,8 +483,10 @@ function merge(base: Record<string, unknown>, over: Record<string, unknown>): vo
 
 const isTable = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v) && !(v instanceof Date)
 
+const variablePrefix = (name: string) => `LIFTOFF_ENV_${name.toUpperCase().replaceAll('-', '_')}_`
+
 export function applyEnvVars(name: string, env: Environment, get: (k: string) => string | undefined): void {
-  const prefix = `LIFTOFF_ENV_${name.toUpperCase().replaceAll('-', '_')}_`
+  const prefix = variablePrefix(name)
   const url = get(`${prefix}URL`)
   const user = get(`${prefix}USER`)
   const password = get(`${prefix}PASSWORD`)
@@ -513,11 +536,65 @@ function tryInterpolate(s: string): string {
 /* ---------- settings as written in the files (for editors) ---------- */
 
 /** A URL with its password taken out, for showing: `postgres://u:secret@h` -> `postgres://u@h`; `;password=…` dropped. */
-export function redactUrl(url: string): string {
-  let u = url.replace(/;\s*password=[^;]*/gi, '')
-  const s = u.indexOf('://')
-  const at = u.lastIndexOf('@')
-  if (s >= 0 && at > s) u = `${u.slice(0, s + 3)}${u.slice(s + 3, at).split(':')[0]}${u.slice(at)}`
+export const redactUrl = (url: string): string => splitPassword(url).url
+
+/**
+ * A URL without its password, and that password: `;password=…` (SQL Server), `user:pw@` and
+ * `?password=` (the others), `user/pw@` (Oracle's JDBC form) and `password=…` (PostgreSQL's
+ * key=value form). Where a URL has two, the one the connection would use.
+ */
+export function splitPassword(url: string): { url: string; password?: string } {
+  let u = url
+  let password: string | undefined
+  const decoded = (s: string) => {
+    try {
+      return decodeURIComponent(s)
+    } catch {
+      return s
+    }
+  }
+  if (/^\s*(jdbc:)?sqlite:/i.test(u)) return { url }
+  if (/^\s*(jdbc:)?sqlserver:/i.test(u)) {
+    u = u.replace(/;\s*password\s*=([^;]*)/gi, (_m, p: string) => ((password = p.trim()), ''))
+  } else if (/^\s*jdbc:oracle:/i.test(u)) {
+    u = u.replace(/^(\s*jdbc:oracle:\w+:[^/@]*)\/([^@]*)@/i, (_m, user: string, p: string) => ((password = p), `${user}@`))
+  } else if (u.includes('://')) {
+    // The second form is for a password with an unescaped / ? or #: not a valid URL, but not to be shown either.
+    for (const re of [/^(\s*[\w:]+:\/\/[^:@/?#[]*):([^/?#]*)@/, /^(\s*[\w:]+:\/\/[^:@/?#[]*):(?!\d+(?:[/?#]|$))(.*)@/]) {
+      if (password === undefined) u = u.replace(re, (_m, user: string, p: string) => ((password = decoded(p)), `${user}@`))
+    }
+    u = u
+      .replace(/([?&])password=([^&#]*)/gi, (_m, sep: string, p: string) => ((password = decoded(p.replaceAll('+', ' '))), sep === '?' ? '?' : ''))
+      .replace('?&', '?')
+      .replace(/\?$/, '')
+  } else {
+    u = u.replace(/(^|\s)password\s*=\s*('(?:[^'\\]|\\.)*'|\S+)/g, (_m, _s, p: string) => ((password = p.startsWith("'") ? p.slice(1, -1).replace(/\\(.)/g, '$1') : p), '')).trim()
+  }
+  return password === undefined ? { url } : { url: u, password: password || undefined }
+}
+
+/**
+ * The server and database a URL names, for telling whether a stored password belongs to it: the
+ * same text for the same place, without the user and the options. A form it cannot take apart
+ * stands for itself, so any change to it counts as another server.
+ */
+export function serverOf(url: string): string {
+  const u = redactUrl(url).trim().replace(/^jdbc:/i, '')
+  if (/^sqlserver:\/\//i.test(u)) {
+    const [host, ...options] = u.slice('sqlserver://'.length).split(';')
+    return [host, ...options.filter((o) => /^\s*(databasename|database|portnumber|instancename)\s*=/i.test(o)).map((o) => o.replace(/\s+/g, '')).sort()].join(';').toLowerCase()
+  }
+  const scheme = /^(postgres|mysql|oracle)(?:ql)?:\/\//i.exec(u)?.[1].toLowerCase()
+  if (scheme) {
+    try {
+      const p = new URL(u)
+      // PostgreSQL also takes these as options, which win.
+      const other = [...p.searchParams].filter(([k]) => ['host', 'port', 'dbname'].includes(k.toLowerCase())).map(([k, v]) => `?${k}=${v}`)
+      return `${p.hostname.toLowerCase() || 'localhost'}:${p.port || defaultPort(scheme)}${p.pathname}${other.join('')}`
+    } catch {
+      // as written
+    }
+  }
   return u
 }
 
@@ -577,6 +654,13 @@ function rawEnvironment(files: Files, name: string): Environment | undefined {
   return toEnvironment(name, t)
 }
 
+/** Whether a password is stored for the server the environment (as written) names now. */
+function hasPassword(root: string, name: string, e: Environment): boolean {
+  const server = serverOf(tryInterpolate(e.url))
+  if (e.password !== undefined && (e.savedFor === undefined || e.savedFor === server)) return true
+  return redactUrl(e.url) !== e.url || keychainGet(root, name, server).password !== undefined
+}
+
 /** The project and its environments as written in the files: nothing expanded, no passwords. */
 export function readSettings(root: string): Settings {
   const files = readFiles(root)
@@ -591,7 +675,7 @@ export function readSettings(root: string): Settings {
       allow_clean: e.allow_clean,
       placeholders: e.placeholders,
       shared: envTable(files.project, name)?.url !== undefined,
-      has_password: e.password !== undefined || redactUrl(e.url) !== e.url || keychainGet(root, name) !== undefined,
+      has_password: hasPassword(root, name, e),
       order: e.order ?? null,
     }
   })
@@ -618,8 +702,16 @@ export function saveSettings(root: string, change: SettingsChange, useKeychain =
     const url = old && e.url === redactUrl(old.url) ? old.url : e.url.trim()
     const shared = e.shared ?? (old ? envTable(before.project, e.name)?.url !== undefined : true)
     let password = e.password === '' ? undefined : e.password
-    // A password kept in a file has to be written again (the entry is replaced); one in the keychain stays there.
-    password ??= old?.password
+    if (password === undefined && old && (url === old.url || splitPassword(url).password === undefined)) {
+      const was = serverOf(tryInterpolate(old.url))
+      // Read here even when it is not kept: one from an earlier version is then tied to its server.
+      const stored = useKeychain ? keychainGet(root, e.name, was).password : undefined
+      // A password kept in a file has to be written again (the entry is replaced), but not for
+      // another server. ${env.X} is not a password: it stays.
+      if (old.password?.includes('${env.')) password = old.password
+      else if (was !== serverOf(tryInterpolate(url))) removeUserPassword(root, e.name)
+      else password = (old.savedFor === undefined || old.savedFor === was ? old.password : undefined) ?? stored
+    }
     saveEnvironment(
       root,
       e.name,
@@ -637,7 +729,7 @@ export function saveSettings(root: string, change: SettingsChange, useKeychain =
         delete envs[e.name] // now private: out of the shared file entirely
       } else {
         // now shared: the user file keeps only the password saveEnvironment may have put there
-        for (const k of Object.keys(stale)) if (k !== 'password') delete stale[k]
+        for (const k of Object.keys(stale)) if (k !== 'password' && k !== 'password_for') delete stale[k]
         if (!Object.keys(stale).length) delete envs[e.name]
       }
       writeTable(other, t)
