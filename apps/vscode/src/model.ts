@@ -40,6 +40,7 @@ export type State =
   | 'baseline'
   | 'future'
   | 'excluded'
+  | 'skipped'
 
 /** One row of `liftoff info` */
 export type MigrationInfo = {
@@ -113,7 +114,7 @@ export function olderNotRun(infos: MigrationInfo[], i: MigrationInfo): Migration
 export type Change = { id: string; object_type: string; name: string; kind: 'added' | 'changed' | 'removed'; sql: string }
 
 /** `liftoff check` */
-export type CheckReport = { environment: string; drift: Change[] | null; not_compared: string[] }
+export type CheckReport = { environment: string; drift: Change[] | null; not_compared: string[]; fix_scripts?: { revert: string; keep: string } }
 
 export const stateText: Record<State, string> = {
   pending: 'pending',
@@ -126,6 +127,7 @@ export const stateText: Record<State, string> = {
   baseline: 'baseline',
   future: 'applied, newer than these files',
   excluded: 'not for this environment',
+  skipped: 'skipped: its condition did not hold',
 }
 
 /** Codicon names (https://code.visualstudio.com/api/references/icons-in-labels). */
@@ -140,6 +142,7 @@ export const stateIcon: Record<State, string> = {
   baseline: 'milestone',
   future: 'arrow-up',
   excluded: 'eye-closed',
+  skipped: 'debug-step-over',
 }
 
 /** "2 pending", "up to date", "1 failed, 3 pending" */

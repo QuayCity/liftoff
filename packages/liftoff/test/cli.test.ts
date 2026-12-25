@@ -280,13 +280,19 @@ test('the CI contract', { skip: !base && 'set LIFTOFF_TEST_PG' }, async () => {
   // F08-E1: a change by hand is drift: exit 13, with the report on stdout.
   await sql(pgEnv('shop_test'), 'shop_test', 'alter table orders add column hotfix int')
   const report = path.join(dir, 'checks.html')
-  r = liftoff(dir, ['-e', 'test', 'check', '--drift', '--output-type', 'json', '--report', report])
+  r = liftoff(dir, ['-e', 'test', 'check', '--drift', '--output-type', 'json', '--report', report, '--fix-scripts', path.join(dir, 'fix')])
   assert.equal(r.code, 13, `${r.stdout}\n${r.stderr}`)
   const html = fs.readFileSync(report, 'utf8')
   assert.ok(html.includes('Drift (1)') && html.includes('hotfix'), html)
   const v = json(r)
   assert.equal(v.error.code, 'LIFTOFF_DRIFT')
   assert.equal(v.result.drift[0].id, 'table:public.orders')
+  assert.match(fs.readFileSync(v.result.fix_scripts.revert, 'utf8'), /drop column hotfix/i)
+  assert.match(fs.readFileSync(v.result.fix_scripts.keep, 'utf8'), /add column hotfix/i)
+  r = liftoff(dir, ['-e', 'test', 'check', '--drift', '--keep', '--output-type', 'json'])
+  assert.equal(r.code, 0, `${r.stdout}\n${r.stderr}`)
+  assert.match(json(r).result.kept.file, /__keep_drift_on_test\.sql$/)
+  fs.rmSync(json(r).result.kept.file)
 
   // F07-N2: a database with tables but no history is not migrated blindly.
   await sql(pgEnv('shop_test'), 'shop_test', `${pgSchemaReset} create table legacy (id int);`)

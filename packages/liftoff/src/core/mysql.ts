@@ -7,8 +7,8 @@
 
 import mysql from 'mysql2/promise'
 import type { Environment } from './config.ts'
-import { DbError, connectError } from './errors.ts'
-import { acquire, activityRow, ownTables, plainNotice, type Activity, type Conn, type Held, type HistoryRow, type LockOptions, type NewActivity, type NewRow, type ServerInfo } from './db.ts'
+import { DbError, connectError, tooSlowError } from './errors.ts'
+import { acquire, activityRow, ownTables, plainNotice, sleep, type Activity, type Conn, type Held, type HistoryRow, type LockOptions, type NewActivity, type NewRow, type ServerInfo } from './db.ts'
 
 /** `` `name` ``, with `` ` `` doubled. */
 export const quote = (s: string) => `\`${s.replaceAll('`', '``')}\``
@@ -124,8 +124,14 @@ export class MySqlConn implements Conn {
   /** the session variables as they were at `lock` */
   private settings: Map<string, string> | undefined
 
-  private constructor(c: mysql.Connection, database: string, notice?: string) {
+  /** another connection to the same server */
+  private readonly another: () => Promise<MySqlConn>
+  /** seconds a `batch` may take, while `limit` is on, and this connection's id to stop it by */
+  private max: { seconds: number; id: number } | undefined
+
+  private constructor(c: mysql.Connection, database: string, another: () => Promise<MySqlConn>, notice?: string) {
     this.c = c
+    this.another = another
     this.database = database
     this.notice = notice
   }
@@ -172,7 +178,7 @@ export class MySqlConn implements Conn {
       throw fail(e instanceof Error ? e.message : String(e))
     }
     c.on('error', () => {}) // a dropped connection surfaces on the next query
-    const conn = new MySqlConn(c, t.database, notice)
+    const conn = new MySqlConn(c, t.database, () => MySqlConn.open(envName, env), notice)
     // History times are written and read in UTC.
     await conn.batch("SET time_zone = '+00:00'")
     return conn
@@ -189,11 +195,40 @@ export class MySqlConn implements Conn {
   }
 
   async batch(sql: string): Promise<void> {
+    const { max } = this
+    let running = true
+    let stopping: Promise<void> | undefined
+    // MySQL limits SELECT only, so anything else is stopped from a second connection: again and
+    // again, since each time stops one statement and the next one in the batch then starts.
+    const timer = max && setTimeout(() => void (stopping = this.stop(max.id, () => running)), max.seconds * 1000)
     try {
       await this.c.query(sql)
     } catch (e) {
-      wrap(e)
+      if (!stopping) wrap(e)
+    } finally {
+      running = false
+      clearTimeout(timer)
+      // Until the last KILL has been answered: it must not hit what runs next.
+      await stopping
     }
+    // SLEEP() that is stopped returns 1 instead of failing.
+    if (max && stopping) throw tooSlowError(max.seconds)
+  }
+
+  private async stop(id: number, running: () => boolean): Promise<void> {
+    let c: MySqlConn | undefined
+    try {
+      c = await this.another()
+      for (; running(); await sleep(200)) await c.batch(`KILL QUERY ${id}`)
+    } catch {
+      // Nothing to stop it with: it runs on, and is reported as too slow when it ends.
+    } finally {
+      await c?.close()
+    }
+  }
+
+  async limit(seconds: number | undefined): Promise<void> {
+    this.max = seconds ? { seconds, id: Number((await this.query('SELECT CONNECTION_ID()'))[0][0]) } : undefined
   }
 
   async script(sql: string): Promise<void> {

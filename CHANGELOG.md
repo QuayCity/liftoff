@@ -5,6 +5,26 @@ workflow publishes that section as the release notes (the desktop app shows them
 What's new) and refuses a tag without one. Keep each list item on one line, and use only
 headings, list items and bold: the app shows nothing else.
 
+## 0.8.0
+
+### New
+- **Reference data**: name the tables whose rows belong to the schema ([[reference_data]] in liftoff.toml), such as countries or status codes. Their rows are in the schema model, in generated migrations and their undo, in the drift check and in every comparison.
+- **Conditions on a script**: -- liftoff:require with a query that must hold before the script runs. If it does not, the run stops (exit code 17), or the script is skipped with -- liftoff:require-fail skip.
+- **A time limit**: -- liftoff:timeout 10m in a script, or --statement-timeout for every script, stops a statement that takes too long.
+- **Out of drift in one step**: check --drift --keep writes the change as the next migration and records it where it already is; --fix-scripts also writes the script that reverts it. Both are buttons in the desktop app and VS Code.
+- **check --undo proves that the undo scripts work**: each script is run on the scratch database, undone, compared and run again. A failure exits with code 18. Also in the desktop app, and in pull requests with liftoff ci --test-undo.
+- **Pipelines for GitLab CI and Jenkins**: liftoff ci --platform gitlab or jenkins, and in the desktop app.
+- **Rules for changes that block a busy table**: blocking-index and constraint-scan on PostgreSQL (warnings), offline-index on SQL Server (off until you turn it on).
+- **Tested on Azure SQL Database**: the SQL Server tests now also run on Microsoft's Azure SQL engine.
+
+### Changed
+- **Pipelines install LiftOff without sudo where there is none**, so the same line works in a container.
+
+### Fixed
+- **SQL Server: a run whose connection was lost ended without an error.** When the server ended the connection during a script (a failover, a restart, a killed session), LiftOff stopped silently with exit code 0, so a pipeline carried on. It now reports the failure. On every engine, a command that stops before it is finished can no longer exit with 0.
+- **SQL Server: files saved with a byte order mark** (as SQL Server Management Studio and Visual Studio do) failed with "Incorrect syntax". They run now, and so do UTF-16 files, on every engine.
+- **PostgreSQL: deploying with a user that only has rights on the schema** failed with "permission denied for database".
+
 ## 0.7.1
 
 ### Security

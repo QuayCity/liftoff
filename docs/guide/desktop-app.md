@@ -126,6 +126,7 @@ the top. When a database differs from the baseline script, a dialog lists the di
 with **Cancel** and **Record anyway**.
 
 **Checks**: before a deploy. **Check for drift**, **Preview pending changes**, **Dry-run script**,
+**Test the undo scripts** ([on the scratch database](deploying.md#do-the-undo-scripts-work-check---undo)),
 **Check the rules** ([the rules](rules.md) on the scripts still pending there; allowed findings
 show with their reason), and **Save report…** for the HTML report.
 
@@ -210,10 +211,9 @@ Renames are followed. Objects not committed yet say so.
 
 ![Pipelines: Runs on GitHub Actions, staging then production ticked, the branch that deploys, validate and check for drift first, what pull requests that change the schema model do, and the workflow file it writes.](../images/pipelines.png)
 
-Writes a GitHub Actions workflow or, with **Runs on: Azure DevOps**, an Azure Pipelines file: pick
+Writes the file for GitHub Actions, Azure DevOps, GitLab CI or Jenkins (**Runs on**): pick
 the environments to deploy to, in order, and the branch that deploys. It shows the **Workflow
-preview** and the secrets to add, then writes `.github/workflows/liftoff.yml` or
-`azure-pipelines.yml`. See [Teams, branches and pipelines](teams-and-pipelines.md#pipelines).
+preview** and the secrets to add, then writes it where that system looks for it. See [Teams, branches and pipelines](teams-and-pipelines.md#pipelines).
 
 ## Settings
 

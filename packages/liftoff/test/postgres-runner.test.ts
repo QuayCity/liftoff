@@ -5,7 +5,7 @@ import { test } from 'node:test'
 import { open } from '../src/core/db.ts'
 import { LiftoffError, MigrationError } from '../src/core/errors.ts'
 import * as runner from '../src/core/runner.ts'
-import { pgSchemaReset, project, sql } from './helpers.ts'
+import { limitsAndConditions, lostConnection, referenceRows, pgSchemaReset, project, sql } from './helpers.ts'
 
 const base = process.env.LIFTOFF_TEST_PG
 
@@ -180,4 +180,37 @@ test('PostgreSQL: SET ROLE and search_path do not reach the next script or the h
   p.write('V5__never.sql', 'create table never (id int);\n')
   await assert.rejects(runner.migrate(cfg, 'test'), (e: unknown) => e instanceof LiftoffError && e.code === 'LIFTOFF_LOCK_LOST')
   await assert.rejects(sql(cfg, 'test', 'select 1 from never'))
+})
+
+test('PostgreSQL: time limits and conditions', { skip: !base && 'set LIFTOFF_TEST_PG' }, async () => {
+  const p = project('postgresql', [['test', `${base}/shop_test`, 'test']])
+  await sql(p.cfg(), 'test', pgSchemaReset)
+  await limitsAndConditions(p, (s) => `select pg_sleep(${s});`, ['select true', 'select count(*) from generate_series(1, 3)'], ['select false', 'select count(*) from slow_one', 'select 1 where false', 'select null'])
+})
+
+test('PostgreSQL: reference data', { skip: !base && 'set LIFTOFF_TEST_PG' }, async () => {
+  const p = project('postgresql', [['dev', `${base}/shop_dev`, 'dev'], ['test', `${base}/shop_test`, 'test'], ['scratch', `${base}/shop_scratch`, 'scratch']])
+  for (const e of ['dev', 'test', 'scratch']) await sql(p.cfg(), e, pgSchemaReset)
+  await referenceRows(p)
+})
+
+test('PostgreSQL: the connection is lost during a script', { skip: !base && 'set LIFTOFF_TEST_PG' }, async () => {
+  const p = project('postgresql', [['test', `${base}/shop_test`, 'test'], ['admin', `${base}/postgres`, 'dev']])
+  await sql(p.cfg(), 'test', pgSchemaReset)
+  await lostConnection(p, 'select pg_sleep(20);', () => sql(p.cfg(), 'admin', "select pg_terminate_backend(pid) from pg_stat_activity where datname = 'shop_test'"))
+})
+
+test('PostgreSQL: a user with rights on the schema only, not on the database', { skip: !base && 'set LIFTOFF_TEST_PG' }, async () => {
+  const p = project('postgresql', [['test', `${base}/shop_test`, 'test'], ['deploy', `${base!.replace(/\/\/[^@]*@/, '//shop_deploy:Liftoff_2026@')}/shop_test`, 'test']])
+  const cfg = p.cfg()
+  await sql(cfg, 'test', `${pgSchemaReset} drop role if exists shop_deploy; create role shop_deploy login password 'Liftoff_2026'; grant usage, create on schema public to shop_deploy;`)
+  p.write('V1__a.sql', 'create table a (id int);\n')
+  try {
+    for (const lock of ['advisory', 'table'] as const) {
+      cfg.project.lock = lock
+      assert.equal((await runner.migrate(cfg, 'deploy')).applied.length, lock === 'advisory' ? 1 : 0)
+    }
+  } finally {
+    await sql(cfg, 'test', 'drop owned by shop_deploy; drop role shop_deploy')
+  }
 })

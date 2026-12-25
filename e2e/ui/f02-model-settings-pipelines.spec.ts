@@ -61,6 +61,12 @@ test('S17 the workflow follows the chosen stages and installs LiftOff from its r
   await expect(page.getByRole('heading', { name: 'Secret pipeline variables to add' })).toBeVisible()
   await page.getByRole('button', { name: 'Write azure-pipelines.yml' }).click()
   await expect(page.getByText('Wrote C:/repos/shop-db/azure-pipelines.yml', { exact: true })).toBeVisible()
+  await page.getByRole('radio', { name: 'GitLab CI' }).check()
+  await expect(page.getByRole('button', { name: 'Write .gitlab-ci.yml' })).toBeVisible()
+  await page.getByRole('radio', { name: 'Jenkins' }).check()
+  await expect(page.getByRole('radio', { name: 'Write the migration script' })).toHaveCount(0)
+  await page.getByRole('button', { name: 'Write Jenkinsfile' }).click()
+  await expect(page.getByText('Wrote C:/repos/shop-db/Jenkinsfile', { exact: true })).toBeVisible()
   checkConsole()
 })
 

@@ -174,6 +174,14 @@ test('F08-H1 a hand change on test shows up as drift', async () => {
   await details('test').getByRole('button', { name: 'Check for drift' }).click()
   await expect(details('test').getByText('1 object changed outside the scripts')).toBeVisible({ timeout: 60_000 })
   await expect(details('test').getByRole('table', { name: /compared with In test/ })).toContainText('hotfix integer')
+  // Kept: written as the next migration, once; not recorded, since an older script is still pending on test.
+  await details('test').getByRole('button', { name: 'Keep it: write a migration' }).click()
+  await expect(page.getByText(/^Not recorded on test yet/)).toBeVisible({ timeout: 60_000 })
+  await expect(details('test').getByRole('button', { name: 'Keep it: write a migration' })).toBeDisabled()
+  const kept = fs.readdirSync(path.join(project, 'migrations')).find((f) => f.endsWith('__keep_drift_on_test.sql'))!
+  expect(psql('shop_test', `select count(*) from liftoff_schema_history where script = '${kept}'`)).toBe('0')
+  // Back to how it was, for the tests after this one.
+  fs.rmSync(path.join(project, 'migrations', kept))
   psql('shop_test', 'alter table orders drop column hotfix;')
 })
 

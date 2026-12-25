@@ -6,7 +6,7 @@
 import { randomUUID } from 'node:crypto'
 import * as os from 'node:os'
 import type { Config, Environment } from './config.ts'
-import { BaselineDiffersError, configError, DbError, LiftoffError, MigrationError, notBaselinedError, validateError } from './errors.ts'
+import { BaselineDiffersError, configError, DbError, LiftoffError, MigrationError, notBaselinedError, requireError, validateError } from './errors.ts'
 import { activityTable, dialect, open, type Conn, type EngineName, type Held, type HistoryRow, type LockOptions } from './db.ts'
 import { run as git } from './git.ts'
 import { applyPlaceholders, compareVersions, holds, isFor, misnamedNote, parseExpression, parseVersion, scan, scanCallbacks, versionKey, versionNote, type Callback, type Event, type Kind, type Script, type Version } from './migration.ts'
@@ -29,6 +29,8 @@ export type State =
   | 'future'
   /** `-- liftoff:for` leaves this environment out; never runs here */
   | 'excluded'
+  /** its `-- liftoff:require` did not hold and it says to skip; only `--only` runs it later */
+  | 'skipped'
 
 export type MigrationInfo = {
   kind: Kind
@@ -100,7 +102,7 @@ export function compute(scripts: Script[], allRows: HistoryRow[], env?: Target):
     const v = s.version!
     const row = latest.get(versionKey(v))
     let state: State
-    if (row) state = row.success ? 'applied' : 'failed'
+    if (row) state = row.type === 'SKIPPED' ? 'skipped' : row.success ? 'applied' : 'failed'
     else if (baseline && compareVersions(v, baseline) <= 0) state = 'below_baseline'
     else if (env && !isFor(s, env)) state = 'excluded'
     else if (maxApplied && compareVersions(v, maxApplied) < 0) state = 'ignored'
@@ -115,7 +117,7 @@ export function compute(scripts: Script[], allRows: HistoryRow[], env?: Target):
         state,
         installed_on: row?.installed_on ?? null,
         execution_time_ms: row?.execution_time ?? null,
-        checksum_mismatch: !!row && row.success && row.checksum !== s.checksum,
+        checksum_mismatch: !!row && row.success && row.type !== 'SKIPPED' && row.checksum !== s.checksum,
         ...marksOf(s),
       },
     ])
@@ -194,6 +196,8 @@ export type Applied = { script: string; version: string | null; execution_time_m
 export type MigrateResult = {
   environment: string
   applied: Applied[]
+  /** scripts whose `-- liftoff:require` did not hold and that say to skip */
+  skipped?: string[]
   execution_time_ms: number
   /** with `dryRun`: everything that would be sent to the database; nothing ran */
   dry_run_sql: string | null
@@ -243,6 +247,10 @@ export type MigrateOptions = {
   topic?: string
   /** decide `-- liftoff:for` as if this were that environment (a scratch database rebuilt to check it) */
   as?: string
+  /** leave these scripts out (a scratch database rebuilt for an environment that skipped them) */
+  without?: string[]
+  /** a scratch database is being built: it has no data to judge by, so a `-- liftoff:require` must run but need not hold */
+  build?: boolean
 }
 
 export const lockOptions = (cfg: Config, name: string, env: Environment, log: Log): LockOptions => ({
@@ -347,7 +355,7 @@ export async function migrate(cfg: Config, envName: string | undefined, opts: Mi
   if (opts.only && opts.target !== undefined) throw configError('use --only or --target, not both')
   if (opts.topic !== undefined && (opts.only || opts.target !== undefined)) throw configError('use --topic on its own, without --only or --target')
   if (opts.topic !== undefined) parseExpression(opts.topic, '--topic')
-  const scripts = scan(cfg.migrationsDir())
+  const scripts = scan(cfg.migrationsDir()).filter((s) => !opts.without?.includes(s.fileName))
   const callbacks = scanCallbacks(cfg.migrationsDir())
   const note = versionNote(scripts)
   if (note) log('warn', note)
@@ -359,11 +367,12 @@ export async function migrate(cfg: Config, envName: string | undefined, opts: Mi
   return withEnv(cfg, envName, log, async (c, name, env) => {
     const s = await c.serverInfo()
     log('info', `Connected to ${name} (${s.database} as ${s.user}, ${c.engine} ${s.version})`)
+    if (!c.limit && (cfg.statementTimeout || scripts.some((x) => x.timeout))) log('warn', `${c.engine} cannot stop a statement, so the time limit is not used`)
     const [schema, table] = [cfg.historySchema(), cfg.project.history_table]
     const as = targetOf(cfg, name, env, opts.as)
     const on = (event: Event) => callbacks.filter((x) => x.event === event && isFor(x, as))
     if (opts.dryRun) {
-      const result = dryRun(cfg, c.engine, name, as, scripts, on, await c.readHistory(schema, table), opts, target)
+      const result = await dryRun(cfg, c, name, as, scripts, on, await c.readHistory(schema, table), opts, target)
       result.execution_time_ms = Date.now() - started
       return result
     }
@@ -375,7 +384,8 @@ export async function migrate(cfg: Config, envName: string | undefined, opts: Mi
       await audited(c, cfg, log, a, async () => {
         await run('before-migrate')
         try {
-          await migrateLocked(c, held, cfg, name, as, scripts, run, opts, target, log, result)
+          await migrateLocked(c, held, cfg, name, as, scripts, run, { ...opts, build: opts.build || env.role === 'scratch' }, target, log, result)
+          if (result.skipped) a.detail = `skipped ${result.skipped.join(', ')}`
         } catch (e) {
           // The run's own error is what the caller sees; a failing error callback only warns.
           await run('after-migrate-error').catch((x) => log('warn', failure(x)))
@@ -495,7 +505,7 @@ async function smartBaseline(cfg: Config, c: Conn, name: string, b: Script, type
     log('info', `${name}: creating what it lacks of ${b.fileName}: ${missing.map((x) => x.id).join(', ')}`)
     const sql = d.renderScript(`-- What '${name}' lacked of ${b.fileName}`, missing)
     try {
-      await runScript(c, b, sql, modeOf(c.engine, sql), schema, table, type)
+      await runScript(c, cfg, b, sql, modeOf(c.engine, sql), type)
     } catch (e) {
       throw new MigrationError(b.fileName, failure(e))
     }
@@ -532,7 +542,7 @@ async function runCallbacks(c: Conn, cfg: Config, name: string, callbacks: Callb
       log('warn', `${cb.fileName} changes session settings, which hold for that file only; put them in before-each-script.sql to have them in every script`)
     }
     try {
-      await transact(c, mode, () => c.script(sql, mode.transactional), undefined, !SETS_UP.includes(cb.event))
+      await transact(c, mode, () => execute(c, sql, mode, cb.timeout ?? cfg.statementTimeout), undefined, !SETS_UP.includes(cb.event))
     } catch (e) {
       throw new MigrationError(cb.fileName, failure(e))
     }
@@ -546,8 +556,24 @@ function setsSession(engine: EngineName, sql: string): boolean {
   )
 }
 
-function dryRun(cfg: Config, engine: EngineName, name: string, as: Target, scripts: Script[], on: (e: Event) => Callback[], rows: HistoryRow[], opts: MigrateOptions, target: Version | undefined): MigrateResult {
-  const d = dialect[engine]
+/** Whether a `-- liftoff:require` query holds: its first value is true, or a number other than 0. No row is no. */
+async function requirement(c: Conn, sql: string): Promise<boolean> {
+  // In a transaction that is rolled back: a condition changes nothing.
+  await c.batch(dialect[c.engine].begin)
+  try {
+    const v = (await c.query(sql))[0]?.[0]
+    if (v instanceof Uint8Array) return v.some((b) => b !== 0)
+    return typeof v === 'string' ? /^(t|true)$/i.test(v) || !!Number(v) : !!v
+  } finally {
+    await c.batch('ROLLBACK').catch(() => {})
+  }
+}
+
+/** A script's conditions, with this environment's placeholder values. */
+const requirements = (cfg: Config, env: string, s: Script) => (s.require ?? []).map((sql) => sqlFor(cfg, env, { sql, fileName: s.fileName }))
+
+async function dryRun(cfg: Config, c: Conn, name: string, as: Target, scripts: Script[], on: (e: Event) => Callback[], rows: HistoryRow[], opts: MigrateOptions, target: Version | undefined): Promise<MigrateResult> {
+  const d = dialect[c.engine]
   const q = d.quote
   let infos = compute(scripts, rows, as)
   validate(infos, { ...opts, outOfOrder: opts.outOfOrder || !!opts.only || opts.topic !== undefined })
@@ -579,6 +605,12 @@ function dryRun(cfg: Config, engine: EngineName, name: string, as: Target, scrip
     const record =
       `INSERT INTO ${history} (installed_rank, version, description, type, script, checksum, installed_by, execution_time, success)\n` +
       `  SELECT coalesce(max(installed_rank), 0) + 1, ${version}, '${esc(s.description)}', 'SQL', '${esc(s.fileName)}', ${s.checksum}, ${d.currentUser}, 0, ${d.true} FROM ${history};`
+    const says = s.requireFail === 'skip' ? 'the script would be skipped' : 'the run would stop here'
+    for (const q of requirements(cfg, name, s)) {
+      const now = await requirement(c, q).then((ok) => (ok ? 'holds now' : `does not hold now: ${says}`), () => 'cannot tell before the scripts above have run')
+      sql += `\n-- ${s.fileName} requires: ${q} (${now})`
+    }
+    if (s.require) sql += '\n'
     sql += callbacks('before-each-script')
     sql += `\n-- ${s.fileName}${transactional ? '' : ' (runs outside a transaction)'}\n`
     const body = sqlFor(cfg, name, s).trimEnd()
@@ -630,7 +662,7 @@ async function migrateLocked(
     log('info', `Empty database: building it from ${b.fileName}`)
     const t = Date.now()
     try {
-      await runScript(c, b, sqlFor(cfg, name, b), modeOf(c.engine, b.sql), schema, table, 'SQL_BASELINE')
+      await runScript(c, cfg, b, sqlFor(cfg, name, b), modeOf(c.engine, b.sql), 'SQL_BASELINE')
     } catch (e) {
       throw new MigrationError(b.fileName, failure(e))
     }
@@ -656,6 +688,21 @@ async function migrateLocked(
     await held.check?.().catch((e) => {
       throw e instanceof LiftoffError ? new LiftoffError(e.code, e.exitCode, `stopped before ${s.fileName}: ${e.message}`) : e
     })
+    let unmet: string | undefined
+    for (const q of requirements(cfg, name, s)) {
+      const ok = await requirement(c, q).catch((e) => {
+        throw new MigrationError(s.fileName, `its condition cannot be checked (${q}): ${failure(e)}`)
+      })
+      if (!ok && !opts.build) unmet ??= q
+    }
+    if (unmet !== undefined) {
+      if (s.requireFail !== 'skip') throw requireError(s.fileName, unmet)
+      log('warn', `Skipped ${s.fileName}: ${unmet} does not hold${s.version ? `; liftoff migrate --only ${s.version.text} runs it later` : ''}`)
+      // A repeatable is not recorded: it is tried again on the next run.
+      if (s.version) await record(c, s, 0, true, schema, table, 'SKIPPED')
+      ;(result.skipped ??= []).push(s.fileName)
+      continue
+    }
     const mode = modeOf(c.engine, s.sql)
     const { transactional, own } = mode
     if (own) log('warn', `${s.fileName} has transaction statements of its own (COMMIT, ROLLBACK); if it fails, what it committed stays`)
@@ -668,7 +715,7 @@ async function migrateLocked(
     log('info', `Running ${s.fileName}`)
     const t = Date.now()
     try {
-      await runScript(c, s, sqlFor(cfg, name, s), mode, schema, table, 'SQL')
+      await runScript(c, cfg, s, sqlFor(cfg, name, s), mode, 'SQL')
     } catch (e) {
       // Partial changes may remain: record the failure so `repair` is required. The script's own
       // error is what the caller sees, also when this cannot be written (a dropped connection).
@@ -703,13 +750,26 @@ function modeOf(engine: EngineName, sql: string): Mode {
   return { transactional, own: d.id === 'sqlserver' ? words.some((w) => w.word === 'COMMIT') : words.length > 0 }
 }
 
-async function runScript(c: Conn, s: Script, sql: string, mode: Mode, schema: string, table: string, type: string): Promise<void> {
+/** Runs SQL with a time limit (seconds) on each statement, when there is one. */
+async function execute(c: Conn, sql: string, mode: Mode, limit: number | undefined): Promise<void> {
+  if (!limit || !c.limit) return c.script(sql, mode.transactional)
+  await c.limit(limit)
+  try {
+    await c.script(sql, mode.transactional)
+  } finally {
+    // Inside a failed PostgreSQL transaction this fails too; its ROLLBACK takes the limit away.
+    await c.limit(undefined).catch(() => {})
+  }
+}
+
+async function runScript(c: Conn, cfg: Config, s: Script, sql: string, mode: Mode, type: string): Promise<void> {
+  const [schema, table] = [cfg.historySchema(), cfg.project.history_table]
   const t = Date.now()
   // One transaction for the script and its history row: both land or neither does.
   await transact(
     c,
     mode,
-    () => c.script(sql, mode.transactional),
+    () => execute(c, sql, mode, s.timeout ?? cfg.statementTimeout),
     () => record(c, s, Date.now() - t, true, schema, table, type),
   )
 }
@@ -768,7 +828,7 @@ export async function undo(cfg: Config, envName: string | undefined, log: Log = 
     s.audit.scripts = () => [u.fileName]
     const t = Date.now()
     try {
-      await runScript(s.c, u, sqlFor(cfg, s.name, u), mode, s.schema, s.table, 'UNDO_SQL')
+      await runScript(s.c, cfg, u, sqlFor(cfg, s.name, u), mode, 'UNDO_SQL')
     } catch (e) {
       throw new MigrationError(u.fileName, failure(e))
     }
@@ -904,7 +964,7 @@ export async function markApplied(cfg: Config, envName: string | undefined, scri
   await withSession(cfg, envName, log, 'mark-applied', async (s) => {
     const i = compute(s.scripts, s.rows, s.target).find((i) => i.script === script)
     if (!i) throw configError(`no script named ${script} in the migrations folder`)
-    if (i.state !== 'pending' && i.state !== 'outdated') throw validateError(`${script} is ${i.state.replaceAll('_', '')} on ${s.name}; only pending scripts can be recorded`)
+    if (i.state !== 'pending' && i.state !== 'outdated' && i.state !== 'skipped') throw validateError(`${script} is ${i.state.replaceAll('_', '')} on ${s.name}; only pending scripts can be recorded`)
     await record(s.c, s.scripts.find((x) => x.fileName === script)!, 0, true, s.schema, s.table, 'SQL')
     s.audit.scripts = () => [script]
     log('info', `Recorded ${script} as applied on ${s.name} without running it`)

@@ -11,7 +11,7 @@ import { BaselineDiffersError, LiftoffError } from '../src/core/errors.ts'
 import { PgConn } from '../src/core/postgres.ts'
 import * as runner from '../src/core/runner.ts'
 import { SqlServerConn } from '../src/core/sqlserver.ts'
-import { pgSchemaReset, project, sql } from './helpers.ts'
+import { pgSchemaReset, project, sql, msDatabases } from './helpers.ts'
 
 const pg = process.env.LIFTOFF_TEST_PG
 const ms = process.env.LIFTOFF_TEST_MSSQL
@@ -82,11 +82,7 @@ test('adopt needs a scratch database to check the capture, and refuses a databas
 })
 
 test('adopt on SQL Server: a missing procedure is created on the next environment', { skip: !ms && 'set LIFTOFF_TEST_MSSQL' }, async () => {
-  const master = await SqlServerConn.open('master', { url: `${ms};databaseName=master`, role: 'prod', allow_clean: false, placeholders: {} })
-  for (const db of ['ad_prod', 'ad_test', 'ad_scratch']) {
-    await master.batch(`IF DB_ID('${db}') IS NOT NULL BEGIN ALTER DATABASE [${db}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [${db}]; END; CREATE DATABASE [${db}];`)
-  }
-  await master.close()
+  await msDatabases(ms!, ['ad_prod', 'ad_test', 'ad_scratch'])
   const p = project('sqlserver', [
     ['prod', `${ms};databaseName=ad_prod`, 'prod'],
     ['test', `${ms};databaseName=ad_test`, 'test'],

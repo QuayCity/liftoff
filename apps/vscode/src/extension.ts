@@ -2,6 +2,8 @@
 // check them, and editor warnings on scripts that were edited after they ran.
 // All the database work is done by the liftoff program (see cli.ts).
 
+import * as crypto from 'node:crypto'
+import * as os from 'node:os'
 import * as path from 'node:path'
 import * as vscode from 'vscode'
 import { UiPanel } from './uiPanel'
@@ -416,9 +418,10 @@ async function checkDrift(lo: Liftoff, item?: EnvironmentItem): Promise<CheckRep
   const env = await pickEnvironment(lo, item)
   if (!env) return undefined
   let report: CheckReport | undefined
+  const fixes = path.join(os.tmpdir(), `liftoff-drift-${crypto.randomUUID()}`) // only made when there is drift
   try {
     report = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: `Checking ${env.name} for drift` }, () =>
-      lo.run<CheckReport>(['check', '--drift'], env.name),
+      lo.run<CheckReport>(['check', '--drift', '--fix-scripts', fixes], env.name),
     )
   } catch (e) {
     // Drift is reported as a failure that still carries the report.
@@ -438,7 +441,18 @@ async function checkDrift(lo: Liftoff, item?: EnvironmentItem): Promise<CheckRep
   const names = drift.map((c) => `${c.kind} ${c.object_type.toLowerCase()} ${c.name}`)
   names.forEach((n) => lo.log.appendLine(`drift: ${n}`))
   const content = `-- What would make the scripts match ${env.name}:\n\n` + drift.map((c) => `-- ${c.kind} ${c.name}\n${c.sql}`).join('\n\n')
-  void vscode.window.showWarningMessage(`${drift.length} object${drift.length === 1 ? '' : 's'} on ${env.name} differ${drift.length === 1 ? 's' : ''} from its scripts`, 'Show the SQL').then(async (choice) => {
+  void vscode.window.showWarningMessage(`${drift.length} object${drift.length === 1 ? '' : 's'} on ${env.name} differ${drift.length === 1 ? 's' : ''} from its scripts`, 'Show the SQL', 'Keep as Migration', 'Open Revert Script').then(async (choice) => {
+    if (choice === 'Open Revert Script' && report?.fix_scripts) {
+      await vscode.window.showTextDocument(vscode.Uri.file(report.fix_scripts.revert))
+    }
+    if (choice === 'Keep as Migration') {
+      const r = await withProgress(lo, `Writing the migration that keeps the drift on ${env.name}`, () => lo.run<{ kept?: { file: string; recorded: boolean } }>(['check', '--drift', '--keep'], env.name))
+      if (r?.kept) {
+        await vscode.window.showTextDocument(vscode.Uri.file(r.kept.file))
+        vscode.window.showInformationMessage(`Wrote ${path.basename(r.kept.file)}${r.kept.recorded ? ` and recorded it on ${env.name}` : `. Older scripts are pending on ${env.name}: run them, then mark this one as applied`}.`)
+        await lo.reloadOpened()
+      }
+    }
     if (choice === 'Show the SQL') {
       await vscode.window.showTextDocument(await vscode.workspace.openTextDocument({ language: 'sql', content }), { preview: true })
     }

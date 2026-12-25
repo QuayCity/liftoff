@@ -94,6 +94,17 @@ test.describe('F04 Environments', () => {
     await expect(details.getByRole('table', { name: /From the applied scripts compared with In staging/ })).toContainText('hotfix integer')
     await expect(page.getByRole('region', { name: 'staging environment' }).getByText('Detected')).toBeVisible()
     await expectNoA11yViolations(page, 'Checks with drift')
+    await details.getByRole('button', { name: 'Keep it: write a migration' }).click()
+    await expect(page.getByText('Wrote V0009__keep_drift_on_staging.sql', { exact: true })).toBeVisible()
+  })
+
+  test('F08-H3 the undo scripts are tested', async ({ page }) => {
+    const details = page.getByRole('region', { name: 'staging details' })
+    await details.getByRole('tab', { name: 'Checks' }).click()
+    await details.getByRole('button', { name: 'Test the undo scripts' }).click()
+    await expect(details.getByText('1 of 2 undo scripts do not work')).toBeVisible()
+    await expect(details.getByRole('row', { name: /U0003__add_notes.sql the undo script leaves a difference/ })).toBeVisible()
+    await expectNoA11yViolations(page, 'Undo test')
   })
 
   test('F08-H2 the rules on the pending scripts, with allowed findings and their reason', async ({ page }) => {

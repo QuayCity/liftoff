@@ -86,6 +86,36 @@ script. `liftoff ci --model check` adds it to the generated workflow; `--model g
 further and writes the missing script in the pull request for you. See
 [Teams, branches and pipelines](teams-and-pipelines.md#pipelines).
 
+## Reference data
+
+Some rows belong to the schema as much as the tables do: countries, status codes, product types.
+Name their tables in `liftoff.toml`:
+
+```toml
+[[reference_data]]
+table = "dbo.countries"
+
+[[reference_data]]
+table = "dbo.settings"
+where = "scope = 'system'"      # only these rows; the others are nobody's business
+```
+
+From then on their rows are compared along with the schema, everywhere:
+
+- `model` writes `schema-model/data/dbo.countries.sql`: a line per row, in key order, so a changed row
+  is one changed line in git.
+- `generate` puts the `INSERT`, `UPDATE` and `DELETE` statements in the migration, after the tables they
+  need and before new constraints check them. With `--undo` the undo script puts the rows back.
+- `check --drift` reports rows changed by hand, `check --model` rows no script has yet.
+- `diff`, `compare`, `squash` and `adopt` include them, and so do the desktop app and VS Code.
+
+A reference table needs a primary key (or a unique index on columns that cannot be null) and has at
+most 10,000 rows. A generated migration that removes rows says "may lose data". Rows that other
+tables point at cannot be removed: the script then fails, and nothing changes.
+
+For big tables, or to look at the rows of two databases once, use
+[data compare](compare.md#data-compare).
+
 ## Comparing with the model
 
 `model` is also a side for [Compare](compare.md):
@@ -102,4 +132,4 @@ shows how test differs from the model.
   own way shows as a change on the next `model --status`. Let `model` write the files, or accept
   its formatting after an edit.
 - Filters and `schemas` in `liftoff.toml` apply: objects left out of comparisons get no file.
-- Data is not part of the model.
+- Data is not part of the model, except the rows of [reference tables](#reference-data).

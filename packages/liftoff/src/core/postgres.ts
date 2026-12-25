@@ -157,6 +157,10 @@ export class PgConn implements Conn {
     return first
   }
 
+  query(sql: string): Promise<unknown[][]> {
+    return this.rows(sql)
+  }
+
   async batch(sql: string): Promise<void> {
     try {
       await this.client.query(sql)
@@ -169,6 +173,10 @@ export class PgConn implements Conn {
     if (transactional) return this.batch(sql)
     // Outside a transaction each statement is its own implicit one.
     for (const stmt of splitStatements(sql)) await this.batch(stmt)
+  }
+
+  async limit(seconds: number | undefined): Promise<void> {
+    await this.batch(seconds ? `SET statement_timeout = '${seconds}s'` : 'RESET statement_timeout')
   }
 
   async serverInfo(): Promise<ServerInfo> {
@@ -194,9 +202,9 @@ export class PgConn implements Conn {
     const LEASE_SECS = 120
     if (mode === 'table') {
       try {
+        await this.ensureSchema(schema)
         await this.client.query(
-          `CREATE SCHEMA IF NOT EXISTS ${quoteIdent(schema)};
-           CREATE TABLE IF NOT EXISTS ${lockTable} (id integer PRIMARY KEY CHECK (id = 1), holder text NOT NULL, expires_at timestamptz NOT NULL)`,
+          `CREATE TABLE IF NOT EXISTS ${lockTable} (id integer PRIMARY KEY CHECK (id = 1), holder text NOT NULL, expires_at timestamptz NOT NULL)`,
         )
       } catch (e) {
         // IF NOT EXISTS is not safe against a run creating it at the same moment; theirs is as good as ours.
@@ -260,11 +268,17 @@ export class PgConn implements Conn {
     return (await this.row('select to_regclass($1) is not null', [`${quoteIdent(schema)}.${quoteIdent(table)}`]))[0] === true
   }
 
+  /** Asks first: CREATE SCHEMA IF NOT EXISTS needs rights on the database even when the schema is there. */
+  private async ensureSchema(schema: string): Promise<void> {
+    const [there] = await this.row('select to_regnamespace($1) is not null', [quoteIdent(schema)])
+    if (there !== true) await this.batch(`CREATE SCHEMA IF NOT EXISTS ${quoteIdent(schema)}`)
+  }
+
   async ensureHistory(schema: string, table: string): Promise<void> {
     const [s, t] = [quoteIdent(schema), quoteIdent(table)]
+    await this.ensureSchema(schema)
     await this.batch(
-      `CREATE SCHEMA IF NOT EXISTS ${s};
-       CREATE TABLE IF NOT EXISTS ${s}.${t} (
+      `CREATE TABLE IF NOT EXISTS ${s}.${t} (
          installed_rank integer NOT NULL PRIMARY KEY,
          version varchar(50),
          description varchar(200) NOT NULL,
@@ -312,9 +326,9 @@ export class PgConn implements Conn {
 
   async ensureActivity(schema: string, table: string): Promise<void> {
     const [s, t] = [quoteIdent(schema), quoteIdent(table)]
+    await this.ensureSchema(schema)
     await this.batch(
-      `CREATE SCHEMA IF NOT EXISTS ${s};
-       CREATE TABLE IF NOT EXISTS ${s}.${t} (
+      `CREATE TABLE IF NOT EXISTS ${s}.${t} (
          id varchar(36) NOT NULL PRIMARY KEY,
          operation varchar(20) NOT NULL,
          started_on timestamp NOT NULL,

@@ -8,7 +8,7 @@ import * as cmp from '../src/core/compare.ts'
 import { LiftoffError } from '../src/core/errors.ts'
 import * as runner from '../src/core/runner.ts'
 import { SqlServerConn } from '../src/core/sqlserver.ts'
-import { pgSchemaReset, project, sql } from './helpers.ts'
+import { pgSchemaReset, project, sql, msDatabases } from './helpers.ts'
 
 const pg = process.env.LIFTOFF_TEST_PG
 const ms = process.env.LIFTOFF_TEST_MSSQL
@@ -84,11 +84,7 @@ test('Compare on PostgreSQL: two databases, a URL, a snapshot, the model and the
 })
 
 test('Compare on SQL Server: snapshot round trip, apply, and no mixing of engines', { skip: (!ms || !pg) && 'set LIFTOFF_TEST_MSSQL and LIFTOFF_TEST_PG' }, async () => {
-  const master = await SqlServerConn.open('master', { url: `${ms};databaseName=master`, role: 'prod', allow_clean: false, placeholders: {} })
-  for (const db of ['cmp_a', 'cmp_b']) {
-    await master.batch(`IF DB_ID('${db}') IS NOT NULL BEGIN ALTER DATABASE [${db}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [${db}]; END; CREATE DATABASE [${db}];`)
-  }
-  await master.close()
+  await msDatabases(ms!, ['cmp_a', 'cmp_b'])
   const p = project('sqlserver', [
     ['a', `${ms};databaseName=cmp_a`, 'dev'],
     ['b', `${ms};databaseName=cmp_b`, 'test'],

@@ -22,6 +22,10 @@ export type ErrorCode =
   | 'LIFTOFF_LOCK_TIMEOUT'
   /** another run took over the lease this run held */
   | 'LIFTOFF_LOCK_LOST'
+  /** a script's -- liftoff:require condition does not hold */
+  | 'LIFTOFF_REQUIRE'
+  /** an undo script fails, or leaves something behind (check --undo) */
+  | 'LIFTOFF_UNDO'
   | 'LIFTOFF_GIT'
   | 'LIFTOFF_GIT_PUSH_REJECTED'
   | 'LIFTOFF_GIT_NOT_A_REPOSITORY'
@@ -82,8 +86,15 @@ export class MigrationError extends LiftoffError {
 
 export const lockTimeoutError = (seconds: number, who?: string) =>
   new LiftoffError('LIFTOFF_LOCK_TIMEOUT', 16, `gave up after waiting ${seconds} s: another run holds the lock on this database${who ? `, held by ${who}` : ''}. Nothing was changed`)
+/** For the engines whose own message does not say it, or that have none. */
+export const tooSlowError = (seconds: number) => new DbError(`stopped after ${seconds} s, the time limit for a statement`)
 export const lockLostError = () =>
   new LiftoffError('LIFTOFF_LOCK_LOST', 16, 'the lock on this database ran out, and another run may have started')
+
+export const requireError = (script: string, query: string) =>
+  new LiftoffError('LIFTOFF_REQUIRE', 17, `${script} was not run, since its condition does not hold: ${query}. What ran before it stays`)
+
+export const undoError = (scripts: string[]) => new LiftoffError('LIFTOFF_UNDO', 18, `the undo script does not take back what these did: ${scripts.join(', ')}`)
 
 export const driftError = (env: string) =>
   new LiftoffError('LIFTOFF_DRIFT', 13, `drift found on '${env}': it has changes the migration scripts did not make`)

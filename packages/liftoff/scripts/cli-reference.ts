@@ -22,7 +22,7 @@ const missing = listed.filter((c) => !grouped.includes(c))
 if (missing.length) throw new Error(`add these commands to a group: ${missing.join(', ')}`)
 
 /** The options every command takes are listed once, at the top. */
-const GLOBAL = /^\s+(-C, --project-dir|-e, --environment|--output-type|--placeholder|--lock-timeout|-h, --help|-V, --version)\b/
+const GLOBAL = /^\s+(-C, --project-dir|-e, --environment|--output-type|--placeholder|--lock-timeout|--statement-timeout|-h, --help|-V, --version)\b/
 
 let md = `# Command reference
 
@@ -38,6 +38,7 @@ Every command and option, as \`liftoff <command> --help\` prints them. This page
 | \`--output-type <TYPE>\` | \`text\` (default) or \`json\`: one JSON object on stdout, progress on stderr |
 | \`--placeholder <NAME=VALUE>\` | a value for \`\${NAME}\` in the scripts, for this run; repeatable |
 | \`--lock-timeout <SECONDS>\` | give up (exit 16) when another run still holds the lock on the database after this many seconds; without it, wait |
+| \`--statement-timeout <TIME>\` | stop a script's statement that runs longer than this (\`90s\`, \`10m\`, \`2h\`); a script's own \`-- liftoff:timeout\` wins. Not on SQLite |
 | \`-h, --help\` | the command's help |
 | \`-V, --version\` | the program's version |
 

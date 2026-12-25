@@ -11,24 +11,30 @@ import { ops, opsFor, type Model } from './engines.ts'
 import { configError } from './errors.ts'
 import { nextVersion, parseName, scan, compareVersions, parseVersion } from './migration.ts'
 import { notCompared } from './pgdiff.ts'
+import { createReference, diffReference, missingReference, readReference, referenceFiles, type ReferenceData } from './reference.ts'
 import * as runner from './runner.ts'
 
-/** A database's schema, read by the engine it runs on (`engine`: the engine's tag, see engines.ts). */
-export type Schema = { engine: string; model: Model }
+/** A database's schema, read by the engine it runs on (`engine`: the engine's tag, see engines.ts), with the rows of the reference tables. */
+export type Schema = { engine: string; model: Model; reference?: ReferenceData }
 
 /** Changes that turn `target` into `source`, with undo steps. */
 export function diffSchemas(source: Schema, target: Schema): Change[] {
   if (source.engine !== target.engine) return []
-  return ops[source.engine].diff(source.model, target.model)
+  return [...ops[source.engine].diff(source.model, target.model), ...diffReference(source.reference, target.reference)]
 }
 
 /** Everything, as changes against an empty database (capture, squash). */
 export function createAll(s: Schema): Change[] {
-  return ops[s.engine].createAll(s.model)
+  return [...ops[s.engine].createAll(s.model), ...createReference(s.reference)]
+}
+
+/** The files of the schema model, by path under schema-model/. */
+export function filesOf(s: Schema): Map<string, string> {
+  return new Map([...ops[s.engine].files(s.model), ...referenceFiles(s.reference)])
 }
 
 export function notComparedBetween(source: Schema, target: Schema, sourceName: string, targetName: string): string[] {
-  return notCompared(source.model.not_compared, target.model.not_compared, sourceName, targetName)
+  return [...notCompared(source.model.not_compared, target.model.not_compared, sourceName, targetName), ...missingReference(source.reference, target.reference)]
 }
 
 /** The schema of the database `c` is connected to, with the project's filters applied. */
@@ -36,7 +42,7 @@ export async function modelOf(cfg: Config, c: Conn): Promise<Schema> {
   const [tag, o] = opsFor(c.engine)
   const m = await o.introspect(c, cfg.project.schemas, cfg.project.history_table)
   o.applyFilters(m, cfg.project)
-  return { engine: tag, model: m }
+  return { engine: tag, model: m, reference: await readReference(cfg, c) }
 }
 
 /** Picks and checks the scratch environment: it gets erased. */
@@ -49,12 +55,12 @@ export function scratchEnv(cfg: Config, scratch: string | undefined): [string, E
 }
 
 /** Erases the scratch database and runs the migrations into it (up to `target` when given). Close the result. */
-export async function rebuildScratch(cfg: Config, name: string, env: Environment, target: string | undefined, log: runner.Log, skipRepeatables = false, as?: string): Promise<Conn> {
+export async function rebuildScratch(cfg: Config, name: string, env: Environment, target: string | undefined, log: runner.Log, skipRepeatables = false, as?: string, without?: string[]): Promise<Conn> {
   log('info', `Rebuilding scratch database '${name}' from migrations${target ? ` up to ${target}` : ''}`)
   const s = await open(name, env)
   try {
     await s.resetSchemas(cfg.project.schemas)
-    await runner.migrate(cfg, name, { outOfOrder: true, target, allowNonEmpty: true, skipRepeatables, as }, log)
+    await runner.migrate(cfg, name, { outOfOrder: true, target, allowNonEmpty: true, skipRepeatables, as, without, build: true }, log)
     return s
   } catch (e) {
     await s.close()
@@ -196,6 +202,38 @@ export function renderScript(header: string, changes: Change[]): string {
   return render(header, changes, (c) => c.steps)
 }
 
+/**
+ * Both ways out of drift (`changes`: what a check found on `env`): a script that puts the environment
+ * back to what its scripts build, and the next migration, which makes the change part of the scripts.
+ */
+export function driftFix(cfg: Config, env: string, changes: Change[]): { revert: { file_name: string; sql: string }; keep: Generated } {
+  if (!changes.length) throw configError(`there is no drift on '${env}' to fix`)
+  return {
+    revert: {
+      file_name: `revert-drift-${env}.sql`,
+      sql: render(`-- Puts ${env} back to what its applied scripts build\n-- Written by LiftOff. Review before running: what was added by hand is dropped, with its data.`, changes, (c) => c.undo_steps),
+    },
+    keep: generate(cfg, changes, `keep drift on ${env}`, false),
+  }
+}
+
+/**
+ * Writes the migration that keeps the drift, and records it as applied on the environment, which has
+ * the change already. Not recorded while other scripts are pending there: they would become older than
+ * what ran, and be refused.
+ */
+export async function keepDrift(cfg: Config, env: string, changes: Change[], log: runner.Log = runner.quiet): Promise<{ file: string; recorded: boolean }> {
+  const { keep } = driftFix(cfg, env, changes)
+  const pending = (await runner.info(cfg, env)).some((i) => i.kind === 'versioned' && i.state === 'pending')
+  const file = save(cfg, keep.file_name, keep.sql)
+  if (pending) log('warn', `${keep.file_name} is not recorded on ${env} yet, since scripts are pending there: ${howToKeep(env, keep)}`)
+  else await runner.markApplied(cfg, env, keep.file_name, log)
+  return { file, recorded: !pending }
+}
+
+/** What to run on the drifted environment, so the migration that keeps the change does not run there. */
+export const howToKeep = (env: string, keep: Pick<Generated, 'file_name'>) => `run the older scripts first (liftoff -e ${env} migrate --target …), then liftoff -e ${env} mark-applied ${keep.file_name}`
+
 function checkDescription(description: string): string {
   const d = description.trim()
   if (!d || d.length > 120 || !/^[\p{L}\p{N} _-]+$/u.test(d)) throw configError('describe the migration in up to 120 letters, digits, spaces, - or _')
@@ -285,7 +323,7 @@ export async function squash(cfg: Config, upTo: string | undefined, description:
   log('info', `Building '${name}' from the versioned scripts${upTo ? ` up to ${upTo}` : ''}`)
   const { changes, applied } = await using(open(name, env), async (s) => {
     await s.resetSchemas(cfg.project.schemas)
-    const r = await runner.migrate(cfg, name, { outOfOrder: true, target: upTo, allowNonEmpty: true, skipRepeatables: true }, log)
+    const r = await runner.migrate(cfg, name, { outOfOrder: true, target: upTo, allowNonEmpty: true, skipRepeatables: true, build: true }, log)
     return { changes: createAll(await modelOf(cfg, s)), applied: r.applied.length }
   })
   const version = await appliedVersion(cfg, name)

@@ -178,6 +178,9 @@ An undo script cannot bring back data: undoing `ADD COLUMN` drops the column and
 Use undo on dev and test environments to step back while working; on production, a new
 migration that fixes the problem is usually safer.
 
+`liftoff check --undo` proves that the undo scripts work: see
+[Do the undo scripts work?](deploying.md#do-the-undo-scripts-work-check---undo)
+
 ## Callbacks
 
 A callback is SQL that runs at a moment of a run, every time: grant permissions again after objects
@@ -286,6 +289,48 @@ created only on test is not drift there. Works on versioned and repeatable scrip
 
 The line is part of the script, so adding it to a script that already ran changes its checksum
 ([never edit a script that has run](#never-edit-a-script-that-has-run)).
+
+## Conditions
+
+A script can ask something of the database before it runs: a query whose answer must be yes.
+
+```sql
+-- liftoff:require SELECT COUNT(*) = 0 FROM orders WHERE customer_id IS NULL
+ALTER TABLE orders ALTER COLUMN customer_id SET NOT NULL;
+```
+
+The query runs just before the script, on the same connection. The condition holds when the first
+column of the first row is true, or a number other than 0. False, 0, `NULL` and no row at all mean it
+does not hold. SQL Server and Oracle have no true or false to select: use
+`SELECT CASE WHEN … THEN 1 ELSE 0 END`, or a count. A script can have several `-- liftoff:require`
+lines; all must hold.
+
+What happens when one does not hold:
+
+| line | then |
+| --- | --- |
+| `-- liftoff:require-fail stop` (the default) | the run stops before the script, exit 17. The scripts before it stay applied; fix the data and run again |
+| `-- liftoff:require-fail skip` | the script is recorded as **skipped** and the run goes on. It does not run later on that database by itself; `migrate --only <version>` runs it when the condition holds |
+
+`migrate --dry-run` shows each condition with whether it holds now. On the scratch
+database the queries must work, but they need not hold, since it has no data to ask about; a drift
+check leaves out what the environment skipped.
+
+## A time limit
+
+```sql
+-- liftoff:timeout 10m
+CREATE INDEX ix_orders_placed_at ON orders (placed_at);
+```
+
+stops a statement of this script that takes longer (`30s`, `10m`, `2h`, or seconds), and the script
+fails like any other failing script. `liftoff --statement-timeout 10m migrate` sets a limit for every
+script; a script's own line wins. Without either there is no limit.
+
+What the limit counts depends on the engine: a statement on PostgreSQL and Oracle, the statements
+between two `GO` lines on SQL Server, and between two `DELIMITER` lines on MySQL. SQLite has no way to
+stop a statement; LiftOff warns and runs without the limit. MySQL and Oracle commit each `ALTER` or
+`CREATE` at once, so what ran before the limit stays there.
 
 ## Topics
 

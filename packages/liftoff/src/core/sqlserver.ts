@@ -6,7 +6,7 @@
 import { InteractiveBrowserCredential } from '@azure/identity'
 import { Connection, Request, TYPES, type ConnectionConfiguration } from 'tedious'
 import type { Environment } from './config.ts'
-import { DbError, connectError } from './errors.ts'
+import { DbError, connectError, tooSlowError } from './errors.ts'
 import { acquire, activityRow, ownTables, type Activity, type Conn, type Held, type HistoryRow, type LockOptions, type NewActivity, type NewRow, type ServerInfo } from './db.ts'
 import { splitBatches } from './migration.ts'
 
@@ -122,6 +122,9 @@ export class SqlServerConn implements Conn {
   /** the database the connection started in, once locked */
   private database: string | undefined
 
+  /** seconds a request may take, while `limit` is on */
+  private max: number | undefined
+
   private constructor(c: Connection) {
     this.c = c
   }
@@ -158,10 +161,14 @@ export class SqlServerConn implements Conn {
     })
     connection.on('error', () => {}) // a dropped connection surfaces on the next request
     const conn = new SqlServerConn(connection)
+    connection.once('end', () => (conn.ended = true))
     // A failing statement rolls back the whole transaction instead of only itself.
     await conn.batch('SET XACT_ABORT ON; SET NOCOUNT ON;')
     return conn
   }
+
+  /** the connection is gone, whoever closed it: `end` comes only once, so close() must not wait for it again */
+  private ended = false
 
   private run(sql: string, params: Param[] | null): Promise<unknown[][]> {
     const job = this.queue.then(
@@ -170,13 +177,17 @@ export class SqlServerConn implements Conn {
           const rows: unknown[][] = []
           const req = new Request(sql, (err) => (err ? reject(err) : resolve(rows)))
           req.on('row', (cols: { value: unknown }[]) => rows.push(cols.map((c) => c.value)))
+          if (this.max) req.setTimeout(this.max * 1000)
           if (params === null) return this.c.execSqlBatch(req)
           params.forEach((v, i) => req.addParameter(`P${i + 1}`, sqlType(v), v))
           this.c.execSql(req)
         }),
     )
     this.queue = job.catch(() => {})
-    return job.catch(wrap)
+    return job.catch((e) => {
+      if (this.max && (e as { code?: string }).code === 'ETIMEOUT') throw tooSlowError(this.max)
+      wrap(e)
+    })
   }
 
   /** Rows (of every result set) as arrays; parameters are @P1, @P2, … */
@@ -186,6 +197,10 @@ export class SqlServerConn implements Conn {
 
   async batch(sql: string): Promise<void> {
     await this.run(sql, null)
+  }
+
+  async limit(seconds: number | undefined): Promise<void> {
+    this.max = seconds
   }
 
   /** Batch by batch on GO lines; `GO n` repeats one. */
@@ -413,6 +428,7 @@ export class SqlServerConn implements Conn {
   async close(): Promise<void> {
     await this.queue.catch(() => {})
     await new Promise<void>((resolve) => {
+      if (this.ended) return resolve()
       this.c.once('end', () => resolve())
       this.c.close()
     })

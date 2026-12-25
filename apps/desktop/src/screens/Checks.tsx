@@ -1,7 +1,7 @@
 // S13 checks for one environment: drift, what the pending scripts change, the dry-run script, the rules.
-import { FileSearch, GitCompareArrows, ListChecks, ShieldAlert } from 'lucide-react'
+import { FileSearch, GitCompareArrows, ListChecks, ShieldAlert, Undo2 } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { api, errorText, type Change, type CheckReport, type LintReport, type Project } from '../api'
+import { api, errorText, type Change, type CheckReport, type LintReport, type Project, type UndoReport } from '../api'
 import { Button, cx } from '../ui/controls'
 import { LogConsole, type LogLine } from '../ui/data'
 import { Badge, CodeBlock, InlineAlert } from '../ui/display'
@@ -9,7 +9,7 @@ import { DiffView } from '../ui/diffview'
 import { useToast } from '../ui/overlays'
 import { NotCompared } from './Changes'
 
-type Which = 'drift' | 'changes' | 'dryRun' | 'rules'
+type Which = 'drift' | 'changes' | 'dryRun' | 'rules' | 'undo'
 
 export function Checks({ project, env, onDrift }: {
   project: Project; env: string; onDrift: (env: string, drifted: boolean) => void
@@ -35,7 +35,7 @@ export function Checks({ project, env, onDrift }: {
     setLog([])
     listening.current = true
     try {
-      const r = await api.check(project.root, env, { drift: which === 'drift', changes: which === 'changes', dryRun: which === 'dryRun', rules: which === 'rules' })
+      const r = await api.check(project.root, env, { drift: which === 'drift', changes: which === 'changes', dryRun: which === 'dryRun', rules: which === 'rules', undo: which === 'undo' })
       setReport({ which, r })
       if (r.drift) onDrift(env, r.drift.length > 0)
     } catch (e) {
@@ -53,9 +53,10 @@ export function Checks({ project, env, onDrift }: {
         <Button icon={GitCompareArrows} loading={running === 'changes'} disabled={!!running} onClick={() => run('changes')}>Preview pending changes</Button>
         <Button icon={FileSearch} loading={running === 'dryRun'} disabled={!!running} onClick={() => run('dryRun')}>Dry-run script</Button>
         <Button icon={ListChecks} loading={running === 'rules'} disabled={!!running} onClick={() => run('rules')}>Check the rules</Button>
+        <Button icon={Undo2} loading={running === 'undo'} disabled={!!running} onClick={() => run('undo')}>Test the undo scripts</Button>
       </div>
       <p className="text-xs font-normal text-muted">
-        Drift and previews rebuild the scratch database from your scripts; nothing is changed on {env}. The rules read the pending scripts ([rules] in liftoff.toml).
+        Drift, previews and the undo test rebuild the scratch database from your scripts; nothing is changed on {env}. The rules read the pending scripts ([rules] in liftoff.toml).
       </p>
       {running && <LogConsole lines={log} status="streaming" />}
       {error && <InlineAlert tone="danger" title="Check failed">{error}</InlineAlert>}
@@ -68,6 +69,8 @@ export function Checks({ project, env, onDrift }: {
           beforeLabel="From the applied scripts" afterLabel={`In ${env}`}
         />
       )}
+      {!running && report?.which === 'drift' && !!report.r.drift?.length && <DriftFix project={project} env={env} changes={report.r.drift} onError={setError} onKept={() => run('drift')} />}
+      {!running && report?.which === 'undo' && report.r.undo && <UndoResults report={report.r.undo} />}
       {!running && report?.which === 'changes' && report.r.changes && (
         <ChangeReport
           changes={report.r.changes}
@@ -90,6 +93,72 @@ export function Checks({ project, env, onDrift }: {
           }}>Save report…</Button>
         </div>
       )}
+    </div>
+  )
+}
+
+/** The two ways out of drift. */
+function DriftFix({ project, env, changes, onError, onKept }: { project: Project; env: string; changes: Change[]; onError: (e: string | null) => void; onKept: () => void }) {
+  const toast = useToast()
+  const [busy, setBusy] = useState(false)
+  const [kept, setKept] = useState(false)
+  const act = (f: () => Promise<void>) => async () => {
+    setBusy(true)
+    onError(null)
+    try {
+      await f()
+    } catch (e) {
+      onError(errorText(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <Button size="sm" disabled={busy || kept} onClick={act(async () => {
+        const { file, recorded } = await api.driftKeep(project.root, env, changes)
+        setKept(true) // a second click would write the same migration again
+        toast({ tone: 'success', title: `Wrote ${file.split(/[\\/]/).pop()}` })
+        if (recorded) onKept()
+        else toast({ tone: 'info', title: `Not recorded on ${env} yet: older scripts are pending there. Run those first, then mark this one as applied.` })
+      })}>Keep it: write a migration</Button>
+      <Button size="sm" disabled={busy} onClick={act(async () => {
+        const r = await api.driftRevert(project.root, env, changes)
+        const file = await api.saveScript(r.file_name, r.sql)
+        if (file) toast({ tone: 'success', title: `Script saved to ${file}` })
+      })}>Revert it: save a script…</Button>
+      <span className="text-xs text-muted">Nothing changes on {env} now. The revert script drops what was added by hand, so read it before you run it.</span>
+    </div>
+  )
+}
+
+function UndoResults({ report }: { report: UndoReport }) {
+  const bad = report.tested.filter((t) => t.problem).length
+  const n = report.tested.length
+  return (
+    <div className="flex flex-col gap-3">
+      {bad
+        ? <InlineAlert tone="danger" title={`${bad} of ${n} undo script${n === 1 ? '' : 's'} do not work`}>Each script was run on the scratch database, undone, and run again.</InlineAlert>
+        : n
+          ? <InlineAlert tone="success" title={`${n} undo script${n === 1 ? ' works' : 's work'}`}>Each script was run on the scratch database, undone, and run again.</InlineAlert>
+          : <InlineAlert tone="info" title="No undo scripts">A U script with the same version undoes a versioned script.</InlineAlert>}
+      {n > 0 && (
+        <table aria-label="Undo scripts" className="w-full text-sm">
+          <thead className="text-left text-xs text-muted">
+            <tr><th className="py-1 pr-3 font-normal">Undo script</th><th className="py-1 font-normal">Result</th></tr>
+          </thead>
+          <tbody>
+            {report.tested.map((t) => (
+              <tr key={t.script} className="border-t border-border align-top">
+                <td className="py-1.5 pr-3 font-mono text-xs">{t.undo}</td>
+                <td className={cx('py-1.5', t.problem && 'text-danger')}>{t.problem ?? 'Works'}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      {report.without_undo.length > 0 && <p className="text-xs text-muted">Without an undo script: {report.without_undo.join(', ')}</p>}
+      {report.not_tested.length > 0 && <p className="text-xs text-muted">Not tested, since an earlier script failed: {report.not_tested.join(', ')}</p>}
     </div>
   )
 }

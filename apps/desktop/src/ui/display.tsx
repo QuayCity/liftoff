@@ -1,9 +1,9 @@
-import { AlertTriangle, ArrowDownToLine, CheckCircle2, CircleDashed, CircleSlash, Clock, Copy, EyeOff, FileQuestion, Info, Loader2, RotateCcw, Undo2, XCircle, type LucideIcon } from 'lucide-react'
+import { AlertTriangle, ArrowDownToLine, CheckCircle2, CircleDashed, CircleSlash, Clock, Copy, EyeOff, FileQuestion, Info, Loader2, RotateCcw, SkipForward, Undo2, XCircle, type LucideIcon } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { IconButton, cx } from './controls'
 import { toneText } from './overlays'
 
-export type MigrationState = 'pending' | 'applied' | 'failed' | 'outdated' | 'ignored' | 'missing' | 'baseline' | 'undone' | 'future' | 'excluded'
+export type MigrationState = 'pending' | 'applied' | 'failed' | 'outdated' | 'ignored' | 'missing' | 'baseline' | 'undone' | 'future' | 'excluded' | 'skipped'
 
 // Colour is never the only cue: every state has its own icon and word.
 const pill: Record<MigrationState, [string, LucideIcon, string]> = {
@@ -17,6 +17,7 @@ const pill: Record<MigrationState, [string, LucideIcon, string]> = {
   undone: ['Undone', Undo2, 'bg-accent-subtle text-accent'],
   future: ['Future', CircleDashed, 'bg-accent-subtle text-accent'],
   excluded: ['Not here', EyeOff, 'bg-surface-sunken text-muted'],
+  skipped: ['Skipped', SkipForward, 'bg-surface-sunken text-muted'],
 }
 
 export function StatePill({ state }: { state: MigrationState }) {

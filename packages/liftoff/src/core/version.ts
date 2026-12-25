@@ -1,10 +1,10 @@
 /** This LiftOff's version; the release workflow checks it against the tag and the package.json files. */
-export const VERSION = '0.7.1'
+export const VERSION = '0.8.0'
 
 const release = `https://github.com/QuayCity/liftoff/releases/download/v${VERSION}`
 
 /**
  * How a pipeline installs the CLI: the version that wrote the pipeline, checked against the release's
- * checksums. A published release cannot be changed, so tomorrow's run installs the same program.
+ * checksums (without sudo where there is none: containers run as root). A published release cannot be changed, so tomorrow's run installs the same program.
  */
-export const DEFAULT_INSTALL = `(cd "$(mktemp -d)" && curl -fsSLO ${release}/liftoff-linux-x64 && curl -fsSLO ${release}/SHA256SUMS && sha256sum --check --ignore-missing SHA256SUMS && sudo install -m 755 liftoff-linux-x64 /usr/local/bin/liftoff)`
+export const DEFAULT_INSTALL = `(cd "$(mktemp -d)" && curl -fsSLO ${release}/liftoff-linux-x64 && curl -fsSLO ${release}/SHA256SUMS && sha256sum --check --ignore-missing SHA256SUMS && $(command -v sudo) install -m 755 liftoff-linux-x64 /usr/local/bin/liftoff)`

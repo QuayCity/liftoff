@@ -63,6 +63,9 @@ dry run; its HTML report (`--report`) has a Rules section.
 | `sensitive-columns` | info | column names that suggest personal or financial data: ssn, passport, iban, bank account, card number, cvv, tax id, national id, date of birth |
 | `table-names` | off | new table names that do not match a pattern you set |
 | `column-names` | off | new column names that do not match a pattern you set |
+| `blocking-index` | warn | PostgreSQL: `CREATE INDEX` without `CONCURRENTLY` on an existing table: nobody can write to the table until the index is built |
+| `constraint-scan` | warn | PostgreSQL: adding a check or foreign key without `NOT VALID` to an existing table: the table is locked while every row is checked. Add it `NOT VALID`, then `VALIDATE CONSTRAINT` in a later script |
+| `offline-index` | off | SQL Server: `CREATE INDEX` without `ONLINE = ON` on an existing table. Off by default, since it needs Enterprise edition or Azure SQL |
 | `undo-script` | off | a versioned script without an undo (`U`) script of the same version |
 
 What is read: the SQL with comments and strings left out, so `-- DROP TABLE x` and
