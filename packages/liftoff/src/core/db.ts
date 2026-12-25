@@ -120,8 +120,12 @@ export interface Conn {
   resetSession(): Promise<void>
   /** A control statement or a whole batch as is: BEGIN, COMMIT, ROLLBACK, a script body. */
   batch(sql: string): Promise<void>
+  /** The rows a query returns, as arrays of values. */
+  query(sql: string): Promise<unknown[][]>
   /** A migration script: one batch (PostgreSQL), statement by statement outside a transaction, or GO batches (SQL Server). */
   script(sql: string, transactional: boolean): Promise<void>
+  /** Stops each statement that `script` runs after this many seconds; undefined: no limit. Missing where the engine cannot. */
+  limit?(seconds: number | undefined): Promise<void>
   ensureHistory(schema: string, table: string): Promise<void>
   readHistory(schema: string, table: string): Promise<HistoryRow[]>
   /** Runs inside the caller's lock, so max()+1 cannot race. */

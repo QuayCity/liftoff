@@ -62,6 +62,9 @@ export const RULES: Record<string, Rule> = {
   'users-and-roles': { severity: 'warn', help: 'Creates, changes or drops users, logins or roles' },
   'use-database': { severity: 'warn', help: 'USE switches database: the rest of the script runs there (SQL Server, MySQL)' },
   'own-transaction': { severity: 'warn', help: 'COMMIT or ROLLBACK in a script that LiftOff runs in a transaction: a failure can then leave part of it behind' },
+  'blocking-index': { severity: 'warn', engine: 'postgresql', help: 'CREATE INDEX without CONCURRENTLY on an existing table: nobody can write to it until the index is built' },
+  'constraint-scan': { severity: 'warn', engine: 'postgresql', help: 'A foreign key or check added without NOT VALID to an existing table: writes wait while every row is checked' },
+  'offline-index': { severity: 'off', engine: 'sqlserver', help: 'CREATE INDEX without ONLINE = ON on an existing table: others wait until it is built (needs Enterprise, Developer or Azure SQL)' },
   'sensitive-columns': { severity: 'info', help: 'A column name that suggests personal or financial data (ssn, iban, card number, date of birth, …)' },
   'table-names': { severity: 'off', needsPattern: true, help: 'New table names must match a pattern (set pattern = "regex")' },
   'column-names': { severity: 'off', needsPattern: true, help: 'New column names must match a pattern (set pattern = "regex")' },
@@ -265,6 +268,18 @@ function check(statementsOf: Token[][], engine: Engine, settings: Record<string,
     }
     if (v0 === 'USE' && engine !== 'postgresql') hits.push({ rule: 'use-database', line: at(0), message: `switches to database ${s[1]?.raw ?? ''}` })
 
+    // CREATE INDEX, on a table that is already in use
+    const ix = v0 === 'CREATE' && !s.slice(1, 5).some((t) => t.up === 'TABLE') ? s.findIndex((t, i) => i < 5 && t.up === 'INDEX') : -1
+    const on = ix > 0 ? s.findIndex((t, i) => i > ix && t.up === 'ON') : -1
+    if (on > 0) {
+      const [table] = nameAt(s, s[on + 1]?.up === 'ONLY' ? on + 2 : on + 1)
+      if (!created.has(lastPart(table))) {
+        if (s[ix + 1].up !== 'CONCURRENTLY') hits.push({ rule: 'blocking-index', line: at(0), message: `builds an index on ${table} while nobody can write to it: use CREATE INDEX CONCURRENTLY, in a script of its own` })
+        if (!s.some((_, k) => is(s, k, 'ONLINE', '=', 'ON'))) hits.push({ rule: 'offline-index', line: at(0), message: `builds an index on ${table} while others wait: add WITH (ONLINE = ON)` })
+      }
+    }
+    if (v0 === 'CREATE' && s[1]?.up === 'MATERIALIZED') created.add(lastPart(nameAt(s, skipIf(s, 3))[0]))
+
     // CREATE TABLE
     if (v0 === 'CREATE') {
       let i = 1
@@ -311,10 +326,16 @@ function check(statementsOf: Token[][], engine: Engine, settings: Record<string,
           let k = i + 1
           if (s[k]?.up === 'COLUMN') k++
           k = skipIf(s, k)
-          if (CONSTRAINT_WORDS.has(s[k]?.up ?? '') || s[k]?.up === '(') continue
           let end = k
           while (end < s.length && !(s[end].depth === d && s[end].up === ',')) end++
           const clause = s.slice(k, end)
+          if (CONSTRAINT_WORDS.has(s[k]?.up ?? '') || s[k]?.up === '(') {
+            const kind = clause.find((t) => t.up === 'FOREIGN' || t.up === 'CHECK' || t.up === 'UNIQUE' || t.up === 'PRIMARY' || t.up === 'EXCLUDE')
+            if ((kind?.up === 'FOREIGN' || kind?.up === 'CHECK') && !clause.some((_, n) => is(clause, n, 'NOT', 'VALID')) && !created.has(lastPart(table))) {
+              hits.push({ rule: 'constraint-scan', line: s[k].line, message: `checks every row of ${table} while writes wait: add it with NOT VALID, then ALTER TABLE ${table} VALIDATE CONSTRAINT … in a later script` })
+            }
+            continue
+          }
           if (!clause.length) continue
           columns.push({ name: clause[0].raw, line: clause[0].line })
           const has = (w: string) => clause.some((t) => t.up === w)
@@ -460,6 +481,12 @@ export function summarize(scripts: string[], findings: Finding[]): LintReport {
   return { scripts, findings, errors: open.filter((f) => f.severity === 'error').length, warnings: open.filter((f) => f.severity === 'warn').length }
 }
 
+/** The scripts that are not on a git branch or commit (origin/main) yet. */
+export function addedSince(cfg: Config, scripts: Script[], ref: string): Script[] {
+  const onRef = new Set(filesAt(cfg.root, ref, cfg.migrationsDir()))
+  return scripts.filter((s) => !onRef.has(s.fileName))
+}
+
 /**
  * Lints the project's versioned and repeatable scripts: all of them, the ones named, or (with
  * `since`, a git ref such as origin/main) the ones that are not on that ref yet.
@@ -472,10 +499,7 @@ export function lint(cfg: Config, opts: { scripts?: string[]; since?: string } =
     for (const n of wanted) if (!all.some((s) => s.fileName === n)) throw configError(`no script ${n} in ${cfg.project.migrations}`)
     picked = all.filter((s) => wanted.has(s.fileName))
   }
-  if (opts.since) {
-    const onRef = new Set(filesAt(cfg.root, opts.since, cfg.migrationsDir()))
-    picked = picked.filter((s) => !onRef.has(s.fileName))
-  }
+  if (opts.since) picked = addedSince(cfg, picked, opts.since)
   const engine = cfg.project.engine as Engine
   return summarize(
     picked.map((s) => s.fileName),

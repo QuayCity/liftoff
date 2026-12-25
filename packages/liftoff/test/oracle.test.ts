@@ -10,7 +10,7 @@ import { MigrationError } from '../src/core/errors.ts'
 import * as model from '../src/core/model.ts'
 import { OracleConn } from '../src/core/oracle.ts'
 import * as runner from '../src/core/runner.ts'
-import { project, sql, succeeds } from './helpers.ts'
+import { limitsAndConditions, lostConnection, referenceRows, project, sql, succeeds } from './helpers.ts'
 
 /** e.g. oracle://system:liftoff@localhost:51621/FREEPDB1: a user that may create users. */
 const admin = process.env.LIFTOFF_TEST_ORACLE
@@ -298,4 +298,26 @@ test('Oracle: ALTER SESSION does not reach the next script; the lock wait ends',
     await held.release()
     await c.close()
   }
+})
+
+test('Oracle: time limits and conditions', { skip: !admin && 'set LIFTOFF_TEST_ORACLE' }, async () => {
+  const p = project('oracle', [['test', url, 'test', { ...env('shop_test'), allow_clean: true }]])
+  await runner.clean(p.cfg(), 'test')
+  // Busy, since Oracle does not interrupt DBMS_SESSION.SLEEP: the limit is noticed when the sleep ends.
+  await limitsAndConditions(p, (s) => `declare t number := dbms_utility.get_time; begin while dbms_utility.get_time - t < ${s} * 100 loop null; end loop; end;\n/`, ['select 1 from dual', 'select count(*) from user_tables'], ['select 0 from dual', 'select count(*) from slow_one', 'select 1 from dual where 1 = 0', 'select null from dual'])
+})
+
+test('Oracle: reference data', { skip: !admin && 'set LIFTOFF_TEST_ORACLE' }, async () => {
+  await freshUsers('ref_dev', 'ref_test', 'ref_scratch')
+  await referenceRows(project('oracle', [['dev', url, 'dev', env('ref_dev')], ['test', url, 'test', env('ref_test')], ['scratch', url, 'scratch', env('ref_scratch')]]))
+})
+
+test('Oracle: the connection is lost during a script', { skip: !admin && 'set LIFTOFF_TEST_ORACLE' }, async () => {
+  await freshUsers('lost_test')
+  const p = project('oracle', [['test', url, 'test', env('lost_test')]])
+  await lostConnection(p, 'declare t number := dbms_utility.get_time; begin while dbms_utility.get_time - t < 2000 loop null; end loop; end;\n/', async () => {
+    const a = await OracleConn.open('admin', { url: admin!, role: 'prod', allow_clean: false, placeholders: {} })
+    await a.batch("begin for s in (select sid, serial# n from v$session where username = 'LOST_TEST') loop execute immediate 'alter system disconnect session ''' || s.sid || ',' || s.n || ''' immediate'; end loop; end;\n/").catch(() => {}) // ORA-00031: marked, ends in a moment
+    await a.close()
+  })
 })

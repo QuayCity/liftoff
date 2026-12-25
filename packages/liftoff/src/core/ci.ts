@@ -1,4 +1,4 @@
-// The CI workflow generator (S17): a GitHub Actions workflow or an Azure Pipelines file that runs the
+// The CI workflow generator (S17): a file for GitHub Actions, Azure Pipelines, GitLab CI or Jenkins that runs the
 // project's migrations, stage by stage. Secrets come from the repository's settings; nothing secret is written into the file.
 
 import * as fs from 'node:fs'
@@ -22,6 +22,8 @@ export type CiOptions = {
    *   generate write that migration script and commit it to the pull request
    */
   model?: 'off' | 'check' | 'generate'
+  /** pull requests also try the undo scripts they add, on a throwaway database */
+  undo?: boolean
   /** where it runs (default github) */
   platform?: Platform
 }
@@ -76,7 +78,29 @@ function scratchService(engine: string): { service: string; url: string; prepare
   }
 }
 
-/** The pull-request job: the schema model must build, and its changes need a migration script. */
+/** The throwaway database as a plain `docker run`, where the platform has no services of its own; ends when it answers. */
+function dockerScratch(engine: string, name: string, publish: (port: number) => string): string[] {
+  const run = (port: number, rest: string) => `docker run -d --name ${name} -p ${publish(port)} ${rest}`
+  const wait = (times: number, probe: string) => [`for _ in $(seq 1 ${times}); do`, `  ${probe} && exit 0`, '  sleep 2', 'done', 'exit 1']
+  if (engine === 'sqlite') return []
+  if (engine === 'sqlserver') {
+    return [
+      run(1433, `-e ACCEPT_EULA=Y -e 'MSSQL_SA_PASSWORD=${SCRATCH_PASSWORD}' mcr.microsoft.com/mssql/server:2022-latest`),
+      ...wait(30, `docker exec ${name} /opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P '${SCRATCH_PASSWORD}' -Q 'CREATE DATABASE scratch'`),
+    ]
+  }
+  // Over TCP: while the images of MySQL and PostgreSQL initialise, their server listens on the socket only.
+  if (engine === 'mysql') return [run(3306, `-e 'MYSQL_ROOT_PASSWORD=${SCRATCH_PASSWORD}' -e MYSQL_DATABASE=scratch mysql:8.4`), ...wait(60, `docker exec ${name} mysqladmin ping -h 127.0.0.1 -uroot '-p${SCRATCH_PASSWORD}' --silent`)]
+  if (engine === 'oracle') return [run(1521, `-e 'ORACLE_PASSWORD=${SCRATCH_PASSWORD}' -e APP_USER=scratch -e 'APP_USER_PASSWORD=${SCRATCH_PASSWORD}' gvenzl/oracle-free:23-slim-faststart`), ...wait(60, `docker exec ${name} healthcheck.sh`)]
+  return [run(5432, `-e 'POSTGRES_PASSWORD=${SCRATCH_PASSWORD}' -e POSTGRES_DB=scratch postgres:16`), ...wait(30, `docker exec ${name} pg_isready -h 127.0.0.1 -U postgres -d scratch`)]
+}
+
+/** The undo scripts a pull request adds: run, undone and run again. `base` is the branch it goes into, as the shell sees it. */
+const undoCheck = (base: string) => `liftoff --environment ci_scratch check --undo --since "origin/${base}" --scratch ci_scratch`
+const withModel = (o: CiOptions) => o.model === 'check' || o.model === 'generate'
+const MODEL_BUILDS = 'liftoff model --check --scratch ci_scratch'
+const MODEL_COVERED = 'liftoff check --model --scratch ci_scratch'
+
 /** Every pull request: the scripts it adds must be numbered after everything on the branch it goes into, and pass the rules. */
 function orderJob(o: CiOptions): string {
   return (
@@ -93,10 +117,11 @@ function orderJob(o: CiOptions): string {
   )
 }
 
-function modelJob(cfg: Config, o: CiOptions, migrations: string): string {
+/** The pull-request job with a throwaway database: the schema model must build and its changes need a migration script; the undo scripts must work. */
+function scratchJob(cfg: Config, o: CiOptions, migrations: string): string {
   const generate = o.model === 'generate'
   const sc = scratchService(cfg.project.engine)
-  let y = "  schema-model:\n    name: 'Schema model'\n    if: github.event_name == 'pull_request'\n    runs-on: ubuntu-latest\n"
+  let y = `  ${withModel(o) ? "schema-model:\n    name: 'Schema model'" : "undo-scripts:\n    name: 'Undo scripts'"}\n` + "    if: github.event_name == 'pull_request'\n    runs-on: ubuntu-latest\n"
   if (generate) y += '    permissions:\n      contents: write\n'
   y += sc.service
   y +=
@@ -107,8 +132,11 @@ function modelJob(cfg: Config, o: CiOptions, migrations: string): string {
   // with history, so new scripts can be numbered after the base branch. A token of your own
   // (LIFTOFF_PUSH_TOKEN) makes GitHub run the checks again on the commit; its own token does not.
   if (generate) y += '        with:\n          ref: ${{ github.head_ref }}\n          fetch-depth: 0\n          token: ${{ secrets.LIFTOFF_PUSH_TOKEN || github.token }}\n'
+  else if (o.undo) y += '        with:\n          fetch-depth: 0\n'
   y += `      - name: Install LiftOff\n        run: ${yamlStr(o.install)}\n`
   y += sc.prepare
+  if (o.undo) y += `      - name: The undo scripts work\n        env:\n          BASE: \${{ github.base_ref }}\n        run: ${undoCheck('$BASE')}\n`
+  if (!withModel(o)) return y
   y += '      - name: The schema model builds\n        run: liftoff model --check --scratch ci_scratch\n'
   if (!generate) {
     y += '      - name: Every schema model change has a migration script\n        run: liftoff check --model --scratch ci_scratch\n'
@@ -149,7 +177,6 @@ function checked(cfg: Config, o: CiOptions): string {
 
 export function githubActions(cfg: Config, o: CiOptions): string {
   const migrations = checked(cfg, o)
-  const withModel = o.model === 'check' || o.model === 'generate'
   let y =
     `# Written by LiftOff. Add these repository secrets: ${o.stages.map((s) => envVar(s, 'PASSWORD')).join(', ')}\n` +
     `# (and ${o.stages.map((s) => envVar(s, 'URL')).join(', ')} if the connection URL is not in liftoff.toml).\n` +
@@ -160,7 +187,7 @@ export function githubActions(cfg: Config, o: CiOptions): string {
       : '') +
     'name: Database migrations\n' +
     `on:\n  push:\n    branches: [${yamlStr(o.branch)}]\n    paths: [${yamlStr(`${migrations}/**`)}, 'liftoff.toml']\n` +
-    `  pull_request:\n    paths: [${withModel ? "'schema-model/**', " : ''}${yamlStr(`${migrations}/**`)}, 'liftoff.toml']\n` +
+    `  pull_request:\n    paths: [${withModel(o) ? "'schema-model/**', " : ''}${yamlStr(`${migrations}/**`)}, 'liftoff.toml']\n` +
     '  workflow_dispatch:\n' +
     // A job that writes (a script to commit, findings to upload) asks for that itself.
     'permissions:\n  contents: read\n' +
@@ -168,7 +195,7 @@ export function githubActions(cfg: Config, o: CiOptions): string {
     "concurrency:\n  group: liftoff-${{ github.event_name == 'pull_request' && github.ref || 'migrations' }}\n  cancel-in-progress: false\n" +
     'jobs:\n' +
     orderJob(o) +
-    (withModel ? modelJob(cfg, o, migrations) : '')
+    (withModel(o) || o.undo ? scratchJob(cfg, o, migrations) : '')
   let previous: string | undefined
   for (const s of o.stages) {
     const job = s.toLowerCase().replace(/[^a-z0-9]/g, '-')
@@ -202,11 +229,10 @@ export function githubActions(cfg: Config, o: CiOptions): string {
  */
 export function azurePipelines(cfg: Config, o: CiOptions): string {
   const migrations = checked(cfg, o)
-  const withModel = o.model === 'check' || o.model === 'generate'
   const generate = o.model === 'generate'
   const install = `    - script: ${yamlStr(o.install)}\n      displayName: Install LiftOff\n`
   const base = '      env:\n        BASE: $(System.PullRequest.TargetBranch)\n'
-  const paths = `${withModel ? "'schema-model', " : ''}${yamlStr(migrations)}, 'liftoff.toml'`
+  const paths = `${withModel(o) ? "'schema-model', " : ''}${yamlStr(migrations)}, 'liftoff.toml'`
   let y =
     `# Written by LiftOff. Add these as secret pipeline variables (or in a linked variable group): ${o.stages.map((s) => envVar(s, 'PASSWORD')).join(', ')}\n` +
     `# (and ${o.stages.map((s) => envVar(s, 'URL')).join(', ')} if the connection URL is not in liftoff.toml).\n` +
@@ -222,38 +248,21 @@ export function azurePipelines(cfg: Config, o: CiOptions): string {
     '    steps:\n    - checkout: self\n      fetchDepth: 0\n' + install +
     `    - script: liftoff renumber --check --after "origin/\${BASE#refs/heads/}"\n      displayName: Check the numbering\n${base}` +
     `    - script: liftoff lint --since "origin/\${BASE#refs/heads/}"\n      displayName: The rules on the new scripts\n${base}`
-  if (withModel) {
+  if (withModel(o) || o.undo) {
     const engine = cfg.project.engine
     const url = scratchService(engine).url
     y +=
-      "  - job: schema_model\n    displayName: 'Schema model'\n    pool:\n      vmImage: ubuntu-latest\n" +
+      `  - job: ${withModel(o) ? "schema_model\n    displayName: 'Schema model'" : "undo_scripts\n    displayName: 'Undo scripts'"}\n    pool:\n      vmImage: ubuntu-latest\n` +
       `    variables:\n      LIFTOFF_ENV_CI_SCRATCH_URL: ${yamlStr(url)}\n      LIFTOFF_ENV_CI_SCRATCH_ROLE: scratch\n` +
-      `    steps:\n    - checkout: self\n${generate ? '      fetchDepth: 0\n      persistCredentials: true\n' : ''}` + install +
+      `    steps:\n    - checkout: self\n${generate || o.undo ? '      fetchDepth: 0\n' : ''}${generate ? '      persistCredentials: true\n' : ''}` + install +
       (engine === 'sqlite'
         ? ''
-        : '    - script: |\n' +
-      (engine === 'sqlserver'
-        ? `        docker run -d --name scratch -e ACCEPT_EULA=Y -e 'MSSQL_SA_PASSWORD=${SCRATCH_PASSWORD}' -p 1433:1433 mcr.microsoft.com/mssql/server:2022-latest\n` +
-          '        for _ in $(seq 1 30); do\n' +
-          `          docker exec scratch /opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P '${SCRATCH_PASSWORD}' -Q 'CREATE DATABASE scratch' && exit 0\n`
-        : engine === 'mysql'
-          ? `        docker run -d --name scratch -e 'MYSQL_ROOT_PASSWORD=${SCRATCH_PASSWORD}' -e MYSQL_DATABASE=scratch -p 3306:3306 mysql:8.4\n` +
-            '        for _ in $(seq 1 60); do\n' +
-            // Over TCP: while the image initialises, its server listens on the socket only.
-            `          docker exec scratch mysqladmin ping -h 127.0.0.1 -uroot '-p${SCRATCH_PASSWORD}' --silent && exit 0\n`
-        : engine === 'oracle'
-          ? `        docker run -d --name scratch -e 'ORACLE_PASSWORD=${SCRATCH_PASSWORD}' -e APP_USER=scratch -e 'APP_USER_PASSWORD=${SCRATCH_PASSWORD}' -p 1521:1521 gvenzl/oracle-free:23-slim-faststart\n` +
-            '        for _ in $(seq 1 60); do\n' +
-            '          docker exec scratch healthcheck.sh && exit 0\n'
-          : `        docker run -d --name scratch -e 'POSTGRES_PASSWORD=${SCRATCH_PASSWORD}' -e POSTGRES_DB=scratch -p 5432:5432 postgres:16\n` +
-            '        for _ in $(seq 1 30); do\n' +
-            // Over TCP: while the image initialises, its server listens on the socket only.
-            '          docker exec scratch pg_isready -h 127.0.0.1 -U postgres -d scratch && exit 0\n') +
-      '          sleep 2\n        done\n        exit 1\n      displayName: Start the scratch database\n') +
-      '    - script: liftoff model --check --scratch ci_scratch\n      displayName: The schema model builds\n'
-    if (!generate) {
+        : `    - script: |\n${dockerScratch(engine, 'scratch', (p) => `${p}:${p}`).map((l) => `        ${l}\n`).join('')}      displayName: Start the scratch database\n`) +
+      (o.undo ? `    - script: ${undoCheck('${BASE#refs/heads/}')}\n      displayName: The undo scripts work\n${base}` : '') +
+      (withModel(o) ? '    - script: liftoff model --check --scratch ci_scratch\n      displayName: The schema model builds\n' : '')
+    if (o.model === 'check') {
       y += '    - script: liftoff check --model --scratch ci_scratch\n      displayName: Every schema model change has a migration script\n'
-    } else {
+    } else if (generate) {
       // The checkout is the merge commit; write on the pull request's own branch instead.
       y +=
         '    - script: git checkout -B "${SOURCE#refs/heads/}" "origin/${SOURCE#refs/heads/}"\n      displayName: Check out the pull request branch\n' +
@@ -294,10 +303,151 @@ export function azurePipelines(cfg: Config, o: CiOptions): string {
   return y
 }
 
-export type Platform = 'github' | 'azure'
-export const workflow = (cfg: Config, o: CiOptions) => (o.platform === 'azure' ? azurePipelines : githubActions)(cfg, o)
-/** Where each platform looks for the file, relative to the project folder. */
-export const fileFor = (platform: Platform = 'github') => (platform === 'azure' ? 'azure-pipelines.yml' : '.github/workflows/liftoff.yml')
+/** The throwaway database as a GitLab service; it answers to the name `scratch`. */
+function gitlabService(engine: string): { service: string; url: string } {
+  const service = (image: string, vars: Record<string, string>, more = '') =>
+    `  services:\n    - name: ${image}\n      alias: scratch\n${more}      variables:\n${Object.entries(vars).map(([k, v]) => `        ${k}: '${v}'\n`).join('')}`
+  const url = scratchService(engine).url.replace('localhost', 'scratch')
+  const P = SCRATCH_PASSWORD
+  if (engine === 'sqlite') return { service: '', url }
+  if (engine === 'mysql') return { url, service: service('mysql:8.4', { MYSQL_ROOT_PASSWORD: P, MYSQL_DATABASE: 'scratch' }) }
+  if (engine === 'oracle') return { url, service: service('gvenzl/oracle-free:23-slim-faststart', { ORACLE_PASSWORD: P, APP_USER: 'scratch', APP_USER_PASSWORD: P }) }
+  if (engine === 'sqlserver') {
+    // SQL Server has no "create this database on start", so the service does it itself.
+    const start = `/opt/mssql/bin/sqlservr & until /opt/mssql-tools18/bin/sqlcmd -C -b -S localhost -U sa -P "$MSSQL_SA_PASSWORD" -Q "CREATE DATABASE scratch"; do sleep 2; done; wait`
+    return { url, service: service('mcr.microsoft.com/mssql/server:2022-latest', { ACCEPT_EULA: 'Y', MSSQL_SA_PASSWORD: P }, `      entrypoint: ['/bin/bash', '-c']\n      command: ['${start}']\n`) }
+  }
+  return { url, service: service('postgres:16', { POSTGRES_PASSWORD: P, POSTGRES_DB: 'scratch' }) }
+}
+
+/** GitLab CI: merge requests run the checks; pushes to the branch deploy, one stage per environment. */
+export function gitlabCi(cfg: Config, o: CiOptions): string {
+  const migrations = checked(cfg, o)
+  const generate = o.model === 'generate'
+  const base = '$CI_MERGE_REQUEST_TARGET_BRANCH_NAME'
+  const paths = `${withModel(o) ? "'schema-model/**/*', " : ''}${yamlStr(`${migrations}/**/*`)}, 'liftoff.toml'`
+  const script = (lines: string[]) => lines.map((l) => `    - ${yamlStr(l)}\n`).join('')
+  const check = (job: string, more: string, lines: string[]) =>
+    `${job}:\n  stage: checks\n${more}  rules:\n    - if: $CI_PIPELINE_SOURCE == "merge_request_event"\n      changes: [${paths}]\n  script:\n` +
+    // GitLab fetches the merge request only; the numbering and "new scripts" need its target branch.
+    script([`git fetch origin "+refs/heads/${base}:refs/remotes/origin/${base}"`, ...lines])
+  let y =
+    `# Written by LiftOff. Add these CI/CD variables, masked and protected: ${o.stages.map((s) => envVar(s, 'PASSWORD')).join(', ')}\n` +
+    `# (and ${o.stages.map((s) => envVar(s, 'URL')).join(', ')} if the connection URL is not in liftoff.toml).\n` +
+    '# In the merge request settings, turn on "Pipelines must succeed" and a merge method that needs an up-to-date\n' +
+    '# branch, so every script is numbered after what merged first. A production environment waits until someone\n' +
+    '# starts it in the pipeline; protected environments can limit who.\n' +
+    (generate ? '# LIFTOFF_PUSH_TOKEN: a project access token with write_repository, to commit the migration script to the merge request (masked, not protected: merge requests need it).\n' : '') +
+    `stages: [${['checks', ...o.stages].map(yamlStr).join(', ')}]\n` +
+    `workflow:\n  rules:\n    - if: $CI_PIPELINE_SOURCE == "merge_request_event"\n    - if: $CI_COMMIT_BRANCH == ${JSON.stringify(o.branch)}\n` +
+    "default:\n  image: buildpack-deps:bookworm-scm\n  before_script:\n" + script([o.install, 'git config --global --add safe.directory "$CI_PROJECT_DIR"']) +
+    "variables:\n  GIT_DEPTH: '0'\n\n" +
+    check('migration_order', '', [`liftoff renumber --check --after "origin/${base}"`, `liftoff lint --since "origin/${base}"`])
+  if (withModel(o) || o.undo) {
+    const { service, url } = gitlabService(cfg.project.engine)
+    const lines = service ? ['for _ in $(seq 1 90); do liftoff --environment ci_scratch test-connection && break; sleep 2; done'] : []
+    if (o.undo) lines.push(undoCheck(base))
+    if (withModel(o)) lines.push(MODEL_BUILDS)
+    if (o.model === 'check') lines.push(MODEL_COVERED)
+    if (generate) {
+      const source = '$CI_MERGE_REQUEST_SOURCE_BRANCH_NAME'
+      lines.push(
+        // The checkout may be the merged result; write on the merge request's own branch instead.
+        `git fetch origin "${source}" && git checkout -B "${source}" FETCH_HEAD`,
+        'liftoff generate --from model --scratch ci_scratch --description "merge request $CI_MERGE_REQUEST_IID"',
+        `liftoff renumber --after "origin/${base}"`,
+        `if [ -n "$(git status --porcelain -- ${migrations})" ]; then git config user.name 'liftoff[bot]'; git config user.email 'liftoff-bot@users.noreply.gitlab.com'; git add ${migrations}; git commit -m 'Migration script for the schema model changes'; git push "https://liftoff:$LIFTOFF_PUSH_TOKEN@$CI_SERVER_HOST/$CI_PROJECT_PATH.git" "HEAD:${source}"; fi`,
+      )
+    }
+    y += '\n' + check(withModel(o) ? 'schema_model' : 'undo_scripts', `${service}  variables:\n    LIFTOFF_ENV_CI_SCRATCH_URL: ${yamlStr(url)}\n    LIFTOFF_ENV_CI_SCRATCH_ROLE: scratch\n`, lines)
+  }
+  for (const s of o.stages) {
+    const e = yamlStr(s)
+    const job = s.toLowerCase().replace(/[^a-z0-9]/g, '_')
+    const report = `checks-${job}.html`
+    y +=
+      `\nmigrate_${job}:\n  stage: ${e}\n  environment:\n    name: ${e}\n` +
+      // One deployment at a time, over all pipelines.
+      '  resource_group: liftoff\n' +
+      `  rules:\n    - if: $CI_COMMIT_BRANCH == ${JSON.stringify(o.branch)} && $CI_PIPELINE_SOURCE != "schedule"\n` +
+      (cfg.env(s).role === 'prod' ? '      when: manual\n      allow_failure: false\n' : '') +
+      '  script:\n' +
+      script([...(o.checks ? [`liftoff --environment ${e} validate`, `liftoff --environment ${e} check --drift --report ${report}`] : []), `liftoff --environment ${e} migrate`]) +
+      (o.checks ? `  artifacts:\n    when: always\n    paths: [${report}]\n` : '')
+  }
+  return y
+}
+
+/** A Groovy string that Groovy leaves alone. */
+const groovy = (s: string) => `'${s.replaceAll('\\', '\\\\').replaceAll("'", "\\'")}'`
+
+/** Jenkins: a declarative pipeline for a multibranch job. Pull requests run the checks; the branch deploys. */
+export function jenkinsfile(cfg: Config, o: CiOptions): string {
+  checked(cfg, o)
+  if (o.model === 'generate') throw configError('in Jenkins the pipeline cannot commit to the pull request: choose to require a migration script (--model check) instead')
+  const sh = (line: string) => `        sh ${groovy(line)}\n`
+  const stage = (name: string, body: string) => `    stage(${groovy(name)}) {\n${body}    }\n`
+  const base = '$CHANGE_TARGET'
+  let y =
+    `// Written by LiftOff, for a multibranch pipeline. Add these credentials ("Secret text"): ${o.stages.map((s) => envVar(s, 'PASSWORD')).join(', ')}\n` +
+    '// Let the branch source discover pull requests as "merged with the current target branch": the checks compare with it.\n' +
+    `// Agents need Linux, git and curl${withModel(o) || o.undo ? (cfg.project.engine === 'sqlite' ? '' : ', and Docker for the scratch database') : ''}.\n` +
+    'pipeline {\n  agent any\n  options {\n    disableConcurrentBuilds()\n  }\n  stages {\n' +
+    stage('Install LiftOff', `      steps {\n${sh(o.install)}      }\n`) +
+    stage('New migration scripts: order and rules', `      when { changeRequest() }\n      steps {\n${sh(`liftoff renumber --check --after "origin/${base}"`)}${sh(`liftoff lint --since "origin/${base}"`)}      }\n`)
+  if (withModel(o) || o.undo) {
+    const name = '"liftoff-$BUILD_TAG"'
+    const { url } = scratchService(cfg.project.engine)
+    // Docker picks a free port, so builds that share an agent do not get in each other's way.
+    const start = dockerScratch(cfg.project.engine, name, (p) => `127.0.0.1::${p}`)
+    const port = /localhost:(\d+)/.exec(url)?.[1]
+    const [before, after] = url.split(`localhost:${port}`)
+    y += stage(
+      withModel(o) ? 'Schema model' : 'Undo scripts',
+      '      when { changeRequest() }\n      environment {\n        LIFTOFF_ENV_CI_SCRATCH_ROLE = \'scratch\'\n' +
+        (port ? '' : `        LIFTOFF_ENV_CI_SCRATCH_URL = ${groovy(url)}\n`) +
+        '      }\n      steps {\n' +
+        (port
+          ? `        sh '''\n${start.map((l) => `          ${l}\n`).join('')}        '''\n` +
+            `        script {\n          def port = sh(script: ${groovy(`docker port ${name} ${port}/tcp | head -n 1 | sed "s/.*://"`)}, returnStdout: true).trim()\n` +
+            `          env.LIFTOFF_ENV_CI_SCRATCH_URL = ${groovy(`${before}127.0.0.1:`)} + port + ${groovy(after)}\n        }\n`
+          : '') +
+        (o.undo ? sh(undoCheck(base)) : '') +
+        (withModel(o) ? sh(MODEL_BUILDS) + sh(MODEL_COVERED) : '') +
+        '      }\n' +
+        (port ? `      post {\n        always {\n          sh ${groovy(`docker rm -f ${name}`)}\n        }\n      }\n` : ''),
+    )
+  }
+  for (const s of o.stages) {
+    const e = yamlStr(s)
+    const pw = envVar(s, 'PASSWORD')
+    const report = `checks-${s.toLowerCase().replace(/[^a-z0-9]/g, '-')}.html`
+    const prod = cfg.env(s).role === 'prod'
+    y += stage(
+      `Migrate ${s}`,
+      `      when {\n        beforeInput true\n        branch ${groovy(o.branch)}\n      }\n` +
+        // Jenkins has no environments with approvals, so production asks here.
+        (prod ? `      input {\n        message ${groovy(`Migrate ${s}?`)}\n      }\n` : '') +
+        `      environment {\n        ${pw} = credentials(${groovy(pw)})\n      }\n      steps {\n` +
+        (o.checks ? sh(`liftoff --environment ${e} validate`) + sh(`liftoff --environment ${e} check --drift --report ${report}`) : '') +
+        sh(`liftoff --environment ${e} migrate`) +
+        '      }\n' +
+        (o.checks ? `      post {\n        always {\n          archiveArtifacts artifacts: ${groovy(report)}, allowEmptyArchive: true\n        }\n      }\n` : ''),
+    )
+  }
+  return `${y}  }\n}\n`
+}
+
+/** Per platform: its name, where it looks for the file (relative to the project folder), and what writes it. */
+export const PLATFORMS = {
+  github: { name: 'GitHub Actions', file: '.github/workflows/liftoff.yml', build: githubActions },
+  azure: { name: 'Azure Pipelines', file: 'azure-pipelines.yml', build: azurePipelines },
+  gitlab: { name: 'GitLab CI', file: '.gitlab-ci.yml', build: gitlabCi },
+  jenkins: { name: 'Jenkins', file: 'Jenkinsfile', build: jenkinsfile },
+}
+export type Platform = keyof typeof PLATFORMS
+export const workflow = (cfg: Config, o: CiOptions) => PLATFORMS[o.platform ?? 'github'].build(cfg, o)
+export const fileFor = (platform: Platform = 'github') => PLATFORMS[platform].file
 
 /** Writes the workflow file (see fileFor) in the project folder. */
 export function write(cfg: Config, yaml: string, overwrite: boolean, platform: Platform = 'github'): string {

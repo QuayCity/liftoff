@@ -37,6 +37,17 @@ services:
       MSSQL_SA_PASSWORD: Liftoff!2026
     ports: ['51433:1433']
 
+  azuresql:
+    # The Azure SQL Database engine (preview, for development and tests). For the SQL Server tests against it:
+    # LIFTOFF_TEST_MSSQL with port 52433.
+    image: mcr.microsoft.com/mssql/azure-sql-db-server:latest
+    container_name: liftoff-azuresql
+    restart: unless-stopped
+    environment:
+      ACCEPT_EULA: 'Y'
+      MSSQL_SA_PASSWORD: Liftoff!2026
+    ports: ['52433:1433']
+
   mysql:
     image: mysql:8.4
     container_name: liftoff-mysql

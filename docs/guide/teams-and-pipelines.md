@@ -59,11 +59,12 @@ The workflow:
 | option | what |
 | --- | --- |
 | `--stage <env>` | an environment to deploy to, in order; repeat it. Not dev or scratch |
-| `--platform azure` | write an Azure Pipelines file instead (see [Azure DevOps](#azure-devops)) |
+| `--platform <name>` | `github` (the default), `azure` (see [Azure DevOps](#azure-devops)), `gitlab` (see [GitLab](#gitlab)) or `jenkins` (see [Jenkins](#jenkins)) |
 | `--branch <name>` | the branch whose pushes deploy (default `main`) |
 | `--no-checks` | leave out `validate` and the drift check |
 | `--model check` | pull requests that change `schema-model/` must include the migration script (`check --model`) |
 | `--model generate` | pull requests that change `schema-model/` get the script written and committed to them |
+| `--test-undo` | pull requests also try the undo scripts they add, on a throwaway database (`check --undo`) |
 | `--install <command>` | how the runner installs `liftoff` (default: download the Linux build of the version that wrote the file, and check it against the release's checksums) |
 | `--write`, `--force` | write the file; replace an existing one |
 
@@ -104,6 +105,43 @@ repository, then:
 
 The scratch database for `--model` is a `docker run` on the Microsoft-hosted Ubuntu agent; a
 self-hosted agent needs Docker.
+
+### GitLab
+
+```sh
+liftoff ci --platform gitlab --stage test --stage prod --write   # write .gitlab-ci.yml
+```
+
+Merge requests run the checks; pushes to the branch deploy, one stage per environment.
+
+- **Variables**: add `LIFTOFF_ENV_<NAME>_PASSWORD` per stage under **Settings > CI/CD > Variables**,
+  masked and protected.
+- **Approvals**: an environment with the role `prod` waits until someone starts its job. Protected
+  environments can limit who may.
+- **Merge requests**: turn on **Pipelines must succeed**, and a merge method that needs an up-to-date
+  branch, so every script is numbered after what merged first.
+- **`--model generate`** commits to the merge request, for which it needs `LIFTOFF_PUSH_TOKEN`: a project
+  access token with `write_repository`, masked but not protected.
+- Is there a `.gitlab-ci.yml` already? Print the file, save it as `liftoff.gitlab-ci.yml`, and add it
+  with `include: local`. Its `stages`, `workflow` and `default` then need merging with yours.
+
+The jobs run in containers, so the runner needs the Docker or Kubernetes executor.
+
+### Jenkins
+
+```sh
+liftoff ci --platform jenkins --stage test --stage prod --write  # write Jenkinsfile
+```
+
+A declarative pipeline for a **multibranch** job: pull requests run the checks, the branch deploys.
+
+- **Credentials**: add one of the kind **Secret text** per stage, with the id
+  `LIFTOFF_ENV_<NAME>_PASSWORD`.
+- **Approvals**: an environment with the role `prod` asks in Jenkins before it runs.
+- **Pull requests**: let the branch source discover them **merged with the current target branch**; the
+  checks compare with that branch.
+- **Agents** need Linux, `git` and `curl`, and Docker when `--model check` or `--test-undo` is on.
+- `--model generate` is not available: the pipeline has no token of its own to commit with.
 
 ### Other CI systems
 

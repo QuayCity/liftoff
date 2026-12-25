@@ -5,11 +5,17 @@
 //   LIFTOFF_TEST_MYSQL     mysql://root:liftoff@localhost:53306 (no database: the tests add it)
 //   LIFTOFF_TEST_ORACLE    oracle://system:liftoff@localhost:51621/FREEPDB1 (a user that may create users)
 
+import assert from 'node:assert/strict'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 import { Config, init, saveEnvironment, type Environment, type Role } from '../src/core/config.ts'
 import { open } from '../src/core/db.ts'
+import { MigrationError } from '../src/core/errors.ts'
+import * as checks from '../src/core/checks.ts'
+import * as diff from '../src/core/diff.ts'
+import * as model from '../src/core/model.ts'
+import * as runner from '../src/core/runner.ts'
 
 // Test environments stay out of this computer's keychain.
 process.env.LIFTOFF_NO_KEYRING ??= '1'
@@ -43,4 +49,163 @@ export async function succeeds(cfg: Config, env: string, text: string): Promise<
   )
 }
 
+/** Drops the databases, then creates those in `create`, on SQL Server or Azure SQL (no SINGLE_USER, and CREATE DATABASE alone in its batch). */
+export async function msDatabases(base: string, drop: string[], create = drop): Promise<void> {
+  const master = await open('master', { url: `${base};databaseName=master`, role: 'prod', allow_clean: false, placeholders: {} })
+  try {
+    const azure = (await master.query("SELECT CAST(SERVERPROPERTY('EngineEdition') AS int)"))[0][0] === 5
+    for (const db of drop) {
+      if (!azure) await master.batch(`IF DB_ID('${db}') IS NOT NULL ALTER DATABASE [${db}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE`)
+      await master.batch(`DROP DATABASE IF EXISTS [${db}]`)
+    }
+    for (const db of create) await master.batch(`CREATE DATABASE [${db}]`)
+  } finally {
+    await master.close()
+  }
+}
+
 export const pgSchemaReset = 'DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public;'
+
+/** The same on every engine: a statement that takes too long is stopped, the limit ends with its script, and what a condition's answer means. */
+export async function limitsAndConditions(p: ReturnType<typeof project>, sleep: (seconds: number) => string, yes: string[], no: string[]): Promise<void> {
+  const cfg = p.cfg()
+  const stops = async (script: string) => {
+    const started = Date.now()
+    await assert.rejects(runner.migrate(cfg, 'test'), (e: unknown) => e instanceof MigrationError && e.message.includes(script) && /time|cancel/i.test(e.message))
+    assert.ok(Date.now() - started < 12_000, 'stopped, not waited out')
+  }
+  p.write('V1__slow.sql', `${sleep(20)}\n`)
+  cfg.statementTimeout = 1
+  await stops('V1__slow.sql')
+  cfg.statementTimeout = undefined
+  await runner.repair(cfg, 'test')
+  // The script's own limit; the database can still be written to afterwards (the failure of a script with DDL).
+  p.write('V1__slow.sql', `-- liftoff:timeout 1s\ncreate table slow_one (id int);\n${sleep(20)}\n`)
+  await stops('V1__slow.sql')
+  await runner.repair(cfg, 'test')
+  await sql(cfg, 'test', 'drop table slow_one').catch(() => {}) // where DDL commits at once
+  p.write('V1__slow.sql', '-- liftoff:timeout 1s\ncreate table slow_one (id int);\n')
+  p.write('V2__patient.sql', `${sleep(2)}\n`)
+  yes.forEach((q, i) => p.write(`V${10 + i}__yes.sql`, `-- liftoff:require ${q}\ncreate table yes_${i} (id int);\n`))
+  no.forEach((q, i) => p.write(`V${20 + i}__no.sql`, `-- liftoff:require ${q}\n-- liftoff:require-fail skip\ncreate table no_${i} (id int);\n`))
+  const r = await runner.migrate(cfg, 'test')
+  assert.deepEqual(r.applied.map((a) => a.script), ['V1__slow.sql', 'V2__patient.sql', ...yes.map((_, i) => `V${10 + i}__yes.sql`)])
+  assert.deepEqual(r.skipped, no.map((_, i) => `V${20 + i}__no.sql`))
+}
+
+/** The same on every engine: the server ends the connection during a script. The run fails and says so; the script is not recorded as done, and runs again. */
+export async function lostConnection(p: ReturnType<typeof project>, sleep: string, kill: () => Promise<void>): Promise<void> {
+  const cfg = p.cfg()
+  p.write('V1__before.sql', 'create table before_it (id int);\n')
+  p.write('V2__long.sql', `${sleep}\n`)
+  p.write('V3__after.sql', 'create table after_it (id int);\n')
+  let killed: Promise<void> | undefined
+  const log: runner.Log = (_level, message) => {
+    if (/Running V2/.test(message)) killed = new Promise<void>((r) => setTimeout(r, 700)).then(kill)
+  }
+  const run = runner.migrate(cfg, 'test', {}, log).then(() => 'finished', (e: Error) => e.message)
+  const never = new Promise<string>((r) => setTimeout(() => r('no answer'), 15_000).unref())
+  const said = await Promise.race([run, never])
+  await killed
+  assert.match(said, /V2__long\.sql.*(connection|terminat|closed|kill|session)/is)
+  const state = async () => Object.fromEntries((await runner.info(cfg, 'test')).map((i) => [i.script, i.state]))
+  const now = await state()
+  assert.equal(now['V1__before.sql'], 'applied')
+  assert.equal(now['V3__after.sql'], 'pending')
+  assert.notEqual(now['V2__long.sql'], 'applied')
+  if (now['V2__long.sql'] === 'failed') await runner.repair(cfg, 'test')
+  p.write('V2__long.sql', 'create table during_it (id int);\n')
+  assert.equal((await runner.migrate(cfg, 'test')).applied.length, 2)
+}
+
+/** The same on every engine: rows of reference tables in the schema model, generated migrations, their undo, and drift. `p` has empty dev, test and scratch databases. */
+export async function referenceRows(p: ReturnType<typeof project>): Promise<void> {
+  const file = path.join(p.dir, 'liftoff.toml')
+  fs.appendFileSync(file, "\n[[reference_data]]\ntable = \"countries\"\n\n[[reference_data]]\ntable = \"cities\"\nwhere = \"id < 100\"\n")
+  const cfg = p.cfg()
+  const on = async (env: string, ...statements: string[]) => {
+    for (const s of statements) await sql(cfg, env, s)
+  }
+  const rows = async (env: string, q: string) => {
+    const c = await open(env, cfg.env(env))
+    try {
+      return (await c.query(q)).map((r) => r.map((v) => (v === null ? null : String(v).trim())))
+    } finally {
+      await c.close()
+    }
+  }
+  const names = (changes: { id: string }[]) => changes.map((c) => c.id.toLowerCase().replace(/public\.|dbo\./, '')).sort()
+  await on('dev',
+    'create table countries (code varchar(2) not null primary key, name varchar(60) not null, note varchar(60))',
+    'create table cities (id int not null primary key, country varchar(2) not null references countries (code), name varchar(60) not null)',
+    "insert into countries values ('NL', 'Netherlands', 'it''s; fine')",
+    "insert into countries values ('BE', 'Belgium', null)",
+    "insert into cities values (2, 'NL', 'Utrecht')",
+    "insert into cities values (10, 'BE', 'Gent')",
+    "insert into cities values (200, 'BE', 'not reference data')")
+
+  // New tables come with their rows, parents first; rows outside the filter stay out.
+  const first = await diff.devVsMigrations(cfg, 'dev', 'scratch')
+  assert.deepEqual(names(first.changes).filter((n) => n.startsWith('data:')), ['data:cities', 'data:countries'])
+  const v1 = diff.generate(cfg, first.changes, 'first', false)
+  assert.ok(!v1.sql.includes('not reference data'), v1.sql)
+  diff.save(cfg, v1.file_name, v1.sql)
+  await runner.migrate(cfg, 'test')
+  assert.deepEqual(await rows('test', 'select code, name, note from countries order by code'), [['BE', 'Belgium', null], ['NL', 'Netherlands', "it's; fine"]])
+  assert.deepEqual(await rows('test', 'select id, country from cities order by id'), [['2', 'NL'], ['10', 'BE']])
+  assert.deepEqual((await diff.devVsMigrations(cfg, 'dev', 'scratch')).changes, [])
+
+  // The schema model: one file per table, a line per row, in key order (2 before 10).
+  const status = await model.status(cfg, 'dev')
+  const cities = status.find((c) => /^data\/.*cities\.sql$/i.test(c.path))!
+  assert.ok(cities.after!.indexOf('Utrecht') < cities.after!.indexOf('Gent') && cities.after!.split('\n').filter((l) => /^insert/i.test(l)).length === 2, cities.after!)
+  model.save(cfg, status)
+  assert.deepEqual((await model.versusMigrations(cfg, 'scratch')).changes, [])
+  assert.deepEqual(await model.status(cfg, 'dev'), [])
+
+  // Changed, removed, added, and a new column with values; the model check sees it, and the undo puts it back.
+  await on('dev',
+    "update countries set name = 'The Netherlands' where code = 'NL'",
+    'delete from cities where id = 2',
+    "insert into countries values ('LU', 'Luxembourg', null)",
+    "insert into cities values (3, 'LU', 'Clervaux')",
+    'alter table countries add iso varchar(3)',
+    "update countries set iso = 'NLD' where code = 'NL'")
+  model.save(cfg, await model.status(cfg, 'dev'))
+  const next = await model.versusMigrations(cfg, 'scratch')
+  assert.deepEqual(names(next.changes).filter((n) => n.startsWith('data:')), ['data:cities', 'data:countries'])
+  assert.ok(next.changes.find((c) => /cities$/i.test(c.id))!.destructive, 'a removed row may lose data')
+  const v2 = diff.generate(cfg, next.changes, 'second', true)
+  diff.save(cfg, v2.file_name, v2.sql)
+  diff.save(cfg, v2.undo!.file_name, v2.undo!.sql)
+  assert.deepEqual((await model.versusMigrations(cfg, 'scratch')).changes, [])
+  await runner.migrate(cfg, 'test')
+  assert.deepEqual(await rows('test', 'select code, name, iso from countries order by code'), [['BE', 'Belgium', null], ['LU', 'Luxembourg', null], ['NL', 'The Netherlands', 'NLD']])
+  assert.deepEqual(await rows('test', 'select id from cities order by id'), [['3'], ['10']])
+  await runner.undo(cfg, 'test')
+  assert.deepEqual(await rows('test', 'select code, name from countries order by code'), [['BE', 'Belgium'], ['NL', 'Netherlands']])
+  assert.deepEqual(await rows('test', 'select id from cities order by id'), [['2'], ['10']])
+
+  // Drift: a row changed by hand is found, and the revert script puts it back; other rows are nobody's business.
+  await runner.migrate(cfg, 'test')
+  await on('test', "update countries set note = 'by hand' where code = 'BE'", "insert into cities values (300, 'BE', 'an order, say')")
+  const drift = async () => (await checks.check(cfg, 'test', 'scratch', { drift: true })).drift!
+  const found = await drift()
+  assert.deepEqual(names(found), ['data:countries'])
+  const { revert } = diff.driftFix(cfg, 'test', found)
+  const c = await open('test', cfg.env('test'))
+  try {
+    await c.script(revert.sql, false)
+  } finally {
+    await c.close()
+  }
+  assert.deepEqual(await drift(), [])
+
+  // Not possible: a table without a key, or one that is nowhere.
+  await on('dev', 'create table loose (id int)')
+  const conf = fs.readFileSync(file, 'utf8')
+  fs.writeFileSync(file, `${conf}\n[[reference_data]]\ntable = "loose"\n`)
+  await assert.rejects(diff.devVsMigrations(p.cfg(), 'dev', 'scratch'), /loose.*key/i)
+  fs.writeFileSync(file, `${conf}\n[[reference_data]]\ntable = "nowhere"\n`)
+  assert.ok((await diff.devVsMigrations(p.cfg(), 'dev', 'scratch')).not_compared.some((n) => /nowhere/.test(n)))
+}

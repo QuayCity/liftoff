@@ -23,7 +23,7 @@ Then:
 ```sh
 gh repo clone QuayCity/liftoff LiftOff-public
 cd LiftOff-public
-docker compose up -d                      # PostgreSQL :55432, PgBouncer :56432, SQL Server :51433
+docker compose up -d                      # PostgreSQL :55432, PgBouncer :56432, SQL Server :51433, Azure SQL :52433, MySQL :53306, Oracle :51621
 
 cd packages/liftoff && npm install && cd ../..
 cd apps/desktop && npm install && cd ../..

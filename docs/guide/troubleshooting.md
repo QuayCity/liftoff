@@ -18,6 +18,8 @@ exit code in a form a script can read.
 | 14 | the schema model has changes no migration makes |
 | 15 | a rule at error severity fired on a script: fix the script, or allow the finding with a reason (see [Rules](rules.md#allowing-a-finding)) |
 | 16 | another run holds the lock on the database, and `--lock-timeout` ran out; or it took the lock over during this run |
+| 17 | a script's condition does not hold: fix the data it asks about and run again (see [Conditions](scripts.md#conditions)) |
+| 18 | an undo script does not work: `check --undo` says what it left behind or could not do |
 
 ## Project and settings
 

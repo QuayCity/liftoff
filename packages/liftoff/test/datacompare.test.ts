@@ -7,7 +7,7 @@ import { test } from 'node:test'
 import { parseSide } from '../src/core/compare.ts'
 import { DataSession, parentsFirst } from '../src/core/datacompare.ts'
 import { SqlServerConn } from '../src/core/sqlserver.ts'
-import { pgSchemaReset, project, sql } from './helpers.ts'
+import { pgSchemaReset, project, sql, msDatabases } from './helpers.ts'
 
 const pg = process.env.LIFTOFF_TEST_PG
 const ms = process.env.LIFTOFF_TEST_MSSQL
@@ -106,11 +106,7 @@ test('data compare on PostgreSQL: 60,000 rows, tricky values, keys, order, and a
 })
 
 test('data compare on SQL Server: identity, binary, NULL vs empty, and back to no differences', { skip: !ms && 'set LIFTOFF_TEST_MSSQL' }, async () => {
-  const master = await SqlServerConn.open('master', { url: `${ms};databaseName=master`, role: 'prod', allow_clean: false, placeholders: {} })
-  for (const db of ['dc_a', 'dc_b']) {
-    await master.batch(`IF DB_ID('${db}') IS NOT NULL BEGIN ALTER DATABASE [${db}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [${db}]; END; CREATE DATABASE [${db}];`)
-  }
-  await master.close()
+  await msDatabases(ms!, ['dc_a', 'dc_b'])
   const p = project('sqlserver', [
     ['a', `${ms};databaseName=dc_a`, 'dev'],
     ['b', `${ms};databaseName=dc_b`, 'test'],

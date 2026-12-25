@@ -9,6 +9,7 @@ import {
   holds,
   isFor,
   parseExpression,
+  parseSeconds,
   checksum,
   compareVersions,
   misnamed,
@@ -56,6 +57,21 @@ test('versions sort as numbers', () => {
   assert.equal(compareVersions(v('1.0'), v('1')), 0)
   assert.equal(compareVersions(v('1_2'), v('1.2')), 0)
   assert.equal(parseVersion('1.a'), undefined)
+})
+
+test('files with a byte order mark: UTF-8 and UTF-16 give the same SQL and checksum as without', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lo-bom-'))
+  const sql = "insert into a values ('é');\n"
+  const swapped = Buffer.from(sql, 'utf16le').swap16()
+  fs.writeFileSync(path.join(dir, 'V1__plain.sql'), sql)
+  fs.writeFileSync(path.join(dir, 'V2__utf8.sql'), `\ufeff${sql}`)
+  fs.writeFileSync(path.join(dir, 'V3__utf16le.sql'), Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(sql, 'utf16le')]))
+  fs.writeFileSync(path.join(dir, 'V4__utf16be.sql'), Buffer.concat([Buffer.from([0xfe, 0xff]), swapped]))
+  const all = scan(dir)
+  assert.deepEqual(all.map((s) => s.sql), [sql, sql, sql, sql])
+  assert.equal(new Set(all.map((s) => s.checksum)).size, 1)
+  fs.writeFileSync(path.join(dir, 'V5__old.sql'), Buffer.from(sql, 'latin1'))
+  assert.throws(() => scan(dir), /V5__old.sql is not valid UTF-8; save it as UTF-8/)
 })
 
 test('checksum ignores line endings and the BOM', () => {
@@ -216,4 +232,22 @@ test('statements stay whole: escaped quotes, nested comments, BEGIN ATOMIC bodie
     'do $x$ begin perform 1; end $x$',
   ]
   assert.deepEqual(splitStatements(whole.join(';\n') + ';\n-- the end\n'), whole)
+})
+
+test('conditions and a time limit in a script', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lo-marks-'))
+  const one = (name: string, sql: string) => {
+    fs.rmSync(dir, { recursive: true })
+    fs.mkdirSync(dir)
+    fs.writeFileSync(path.join(dir, name), sql)
+    return scan(dir)[0]
+  }
+  const s = one('V1__a.sql', '-- liftoff:require select 1;\n-- liftoff:require select 2\n-- liftoff:timeout 10m\nselect 3;\n')
+  assert.deepEqual([s.require, s.requireFail, s.timeout], [['select 1', 'select 2'], 'stop', 600])
+  assert.equal(one('V1__a.sql', '-- liftoff:require select 1\n-- liftoff:require-fail skip\n').requireFail, 'skip')
+  assert.throws(() => one('V1__a.sql', '-- liftoff:require select 1\n-- liftoff:require-fail maybe\n'), /stop or skip/)
+  assert.throws(() => one('V1__a.sql', '-- liftoff:require-fail skip\n'), /no -- liftoff:require/)
+  assert.throws(() => one('U1__a.sql', '-- liftoff:require select 1\n'), /versioned and repeatable/)
+  assert.throws(() => one('V1__a.sql', '-- liftoff:timeout soon\n'), /10m/)
+  assert.deepEqual(['90', '90s', '2m', '1h', '0', '1.5'].map(parseSeconds), [90, 90, 120, 3600, undefined, undefined])
 })

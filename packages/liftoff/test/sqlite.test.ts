@@ -12,7 +12,7 @@ import * as diff from '../src/core/diff.ts'
 import { LiftoffError, MigrationError } from '../src/core/errors.ts'
 import * as model from '../src/core/model.ts'
 import * as runner from '../src/core/runner.ts'
-import { project, sql, succeeds } from './helpers.ts'
+import { project, referenceRows, sql, succeeds } from './helpers.ts'
 
 test('the SQLite sample project runs and undoes', async () => {
   const { createSample } = await import('../src/core/sample.ts')
@@ -349,4 +349,127 @@ test('SQLite: settings of one script do not reach the next; before-each-script s
   await assert.rejects(runner.migrate(cfg, 'test'), /FOREIGN KEY/)
   p.write('before-each-script.sql', 'pragma foreign_keys = off;\n')
   await runner.migrate(cfg, 'test')
+})
+
+test('a script whose condition does not hold stops the run, or is skipped', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lo-litereq-'))
+  const p = project('sqlite', [
+    ['test', `sqlite:${dir}/test.db`, 'test'],
+    ['scratch', `sqlite:${dir}/scratch.db`, 'scratch'],
+  ])
+  const cfg = p.cfg()
+  const state = async (script: string) => (await runner.info(cfg, 'test')).find((i) => i.script === script)?.state
+  const required = (e: unknown) => e instanceof LiftoffError && e.code === 'LIFTOFF_REQUIRE' && e.exitCode === 17
+  p.write('V1__orders.sql', 'create table orders (id integer primary key);\ninsert into orders values (1);\n')
+  p.write('V2__drop.sql', '-- liftoff:require select count(*) = 0 from orders;\ndrop table orders;\n')
+  await assert.rejects(runner.migrate(cfg, 'test'), (e: unknown) => required(e) && /V2__drop\.sql.*select count\(\*\) = 0 from orders/.test((e as Error).message))
+  assert.equal(await state('V1__orders.sql'), 'applied', 'what ran before it stays')
+  assert.equal(await state('V2__drop.sql'), 'pending')
+  const dry = (await runner.migrate(cfg, 'test', { dryRun: true })).dry_run_sql!
+  assert.match(dry, /requires: select count\(\*\) = 0 from orders \(does not hold now/)
+
+  // The scratch database has no rows to judge by: the query must run, its answer does not count.
+  await runner.migrate(cfg, 'scratch')
+  p.write('V3__typo.sql', '-- liftoff:require select 1 from no_such_table\nselect 1;\n')
+  await assert.rejects(runner.migrate(cfg, 'scratch'), (e: unknown) => e instanceof MigrationError && /no_such_table/.test(e.message))
+  p.remove('V3__typo.sql')
+
+  // skip: recorded, the scripts after it run, and it can be run later by name.
+  p.write('V2__drop.sql', '-- liftoff:require select count(*) = 0 from orders\n-- liftoff:require-fail skip\ndrop table orders;\n')
+  p.write('V3__more.sql', 'create table more (id integer);\n')
+  p.write('R__v.sql', '-- liftoff:require select 0\n-- liftoff:require-fail skip\ncreate view v as select 1 as one;\n')
+  const r = await runner.migrate(cfg, 'test')
+  assert.deepEqual(r.applied.map((a) => a.script), ['V3__more.sql'])
+  assert.deepEqual(r.skipped, ['V2__drop.sql', 'R__v.sql'])
+  assert.equal(await state('V2__drop.sql'), 'skipped')
+  assert.equal(await state('R__v.sql'), 'pending', 'a repeatable is tried again next time')
+  // What was skipped there is no drift.
+  p.remove('R__v.sql')
+  assert.deepEqual((await checks.check(cfg, 'test', undefined, { drift: true })).drift, [])
+  await sql(cfg, 'test', 'delete from orders')
+  await runner.migrate(cfg, 'test', { only: ['2'] })
+  assert.equal(await state('V2__drop.sql'), 'applied')
+})
+
+test('check --undo proves the undo scripts on the scratch database', async () => {
+  const { spawnSync } = await import('node:child_process')
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lo-liteundo-'))
+  const p = project('sqlite', [
+    ['test', `sqlite:${dir}/test.db`, 'test'],
+    ['scratch', `sqlite:${dir}/scratch.db`, 'scratch'],
+  ])
+  const cfg = p.cfg()
+  const undo = async (since?: string) => (await checks.check(cfg, 'test', undefined, { undo: true, since })).undo!
+  p.write('V1__a.sql', 'create table a (id integer primary key);\n')
+  await runner.migrate(cfg, 'test')
+  assert.deepEqual(await undo(), { tested: [], without_undo: [], not_tested: [] }, 'nothing pending')
+
+  p.write('V2__b.sql', 'create table b (id integer primary key);\ncreate index b_i on b (id);\n')
+  p.write('U2__b.sql', 'drop table b;\n')
+  p.write('V3__c.sql', 'create table c (id integer primary key);\n')
+  p.write('V4__d.sql', 'create table d (id integer primary key, b integer references b (id));\ncreate table d2 (id integer primary key);\n')
+  p.write('U4__d.sql', 'drop table d;\n')
+  p.write('V5__e.sql', 'create table e (id integer primary key);\n')
+  p.write('U5__e.sql', 'drop table e;\n')
+  let r = await undo()
+  assert.deepEqual(r.without_undo, ['V3__c.sql'])
+  assert.deepEqual(r.tested.map((t) => [t.script, t.differences.map((d) => d.name), !!t.problem]), [['V2__b.sql', [], false], ['V4__d.sql', ['d2'], true]])
+  assert.match(r.tested[1].problem!, /cannot run again after its undo.*d2 already exists/s)
+  assert.deepEqual(r.not_tested, ['V5__e.sql'], 'stops where it cannot go on')
+  assert.match(checks.reportHtml(await checks.check(cfg, 'test', undefined, { undo: true }), 'shop', 'now'), /Undo scripts[\s\S]*d2/)
+
+  p.write('U4__d.sql', 'drop table d;\ndrop table no_such_table;\n')
+  assert.match((await undo()).tested[1].problem!, /U4__d\.sql failed.*no_such_table/s)
+  p.write('U4__d.sql', 'drop table d;\ndrop table d2;\n')
+  r = await undo()
+  assert.deepEqual([r.tested.map((t) => t.problem), r.tested.length, r.not_tested], [[undefined, undefined, undefined], 3, []])
+
+  // --since: the scripts a branch adds, without a deployed database.
+  const git = (...a: string[]) => assert.equal(spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...a], { cwd: p.dir }).status, 0, a.join(' '))
+  git('init', '-q', '-b', 'main')
+  git('add', '.')
+  git('commit', '-qm', 'x')
+  p.write('V6__f.sql', 'create table f (id integer primary key);\n')
+  p.write('U6__f.sql', 'drop table f;\n')
+  assert.deepEqual((await undo('main')).tested.map((t) => t.script), ['V6__f.sql'])
+})
+
+test('drift: a script that reverts it, and a migration that keeps it', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lo-litefix-'))
+  const p = project('sqlite', [
+    ['prod', `sqlite:${dir}/prod.db`, 'prod'],
+    ['test', `sqlite:${dir}/test.db`, 'test'],
+    ['scratch', `sqlite:${dir}/scratch.db`, 'scratch'],
+  ])
+  const cfg = p.cfg()
+  p.write('V1__a.sql', 'create table a (id integer primary key, note text);\ncreate view v as select id from a;\n')
+  const drift = async (env: string) => (await checks.check(cfg, env, undefined, { drift: true })).drift!
+  for (const env of ['prod', 'test']) {
+    await runner.migrate(cfg, env)
+    await sql(cfg, env, "alter table a add column hotfix text; drop view v; create table extra (id integer primary key); insert into a values (1, 'kept', 'x')")
+  }
+  const found = await drift('test')
+  assert.deepEqual(found.map((d) => d.name).sort(), ['a', 'extra', 'v'])
+  const fix = diff.driftFix(cfg, 'test', found)
+  assert.equal(fix.revert.file_name, 'revert-drift-test.sql')
+  await sql(cfg, 'test', fix.revert.sql)
+  assert.deepEqual(await drift('test'), [], 'reverted')
+  assert.ok(await succeeds(cfg, 'test', "insert into a (id, note) select 2, note from a where note = 'kept'"))
+
+  // Keep: written as the next migration and recorded where the change already is.
+  const kept = await diff.keepDrift(cfg, 'prod', await drift('prod'))
+  assert.deepEqual([path.basename(kept.file), kept.recorded], ['V0002__keep_drift_on_prod.sql', true])
+  assert.deepEqual(await drift('prod'), [])
+  await runner.migrate(cfg, 'test')
+  assert.ok(await succeeds(cfg, 'test', 'select hotfix from a'), 'and runs on the others')
+
+  // With scripts still pending, recording a later one would make them out of order: only written.
+  p.write('V0003__more.sql', 'create table more (id integer);\n')
+  await sql(cfg, 'prod', 'create table extra2 (id integer primary key)')
+  assert.equal((await diff.keepDrift(cfg, 'prod', await drift('prod'))).recorded, false)
+})
+
+test('SQLite: reference data', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lo-literef-'))
+  await referenceRows(project('sqlite', [['dev', `sqlite:${dir}/dev.db`, 'dev'], ['test', `sqlite:${dir}/test.db`, 'test'], ['scratch', `sqlite:${dir}/scratch.db`, 'scratch']]))
 })

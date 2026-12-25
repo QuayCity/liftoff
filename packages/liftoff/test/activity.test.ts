@@ -8,7 +8,7 @@ import * as checks from '../src/core/checks.ts'
 import type { Role } from '../src/core/config.ts'
 import * as runner from '../src/core/runner.ts'
 import { SqlServerConn } from '../src/core/sqlserver.ts'
-import { pgSchemaReset, project, sql } from './helpers.ts'
+import { pgSchemaReset, project, sql, msDatabases } from './helpers.ts'
 
 const pg = process.env.LIFTOFF_TEST_PG
 const ms = process.env.LIFTOFF_TEST_MSSQL
@@ -81,9 +81,7 @@ test('activity on PostgreSQL', { skip: !pg && 'set LIFTOFF_TEST_PG' }, async () 
 })
 
 test('activity on SQL Server', { skip: !ms && 'set LIFTOFF_TEST_MSSQL' }, async () => {
-  const master = await SqlServerConn.open('master', { url: `${ms};databaseName=master`, role: 'prod', allow_clean: false, placeholders: {} })
-  await master.batch(`IF DB_ID('shop_activity') IS NOT NULL BEGIN ALTER DATABASE [shop_activity] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [shop_activity]; END; CREATE DATABASE [shop_activity]; IF DB_ID('shop_activity_scratch') IS NULL CREATE DATABASE [shop_activity_scratch];`)
-  await master.close()
+  await msDatabases(ms!, ['shop_activity', 'shop_activity_scratch'])
   const p = project('sqlserver', [
     ['test', `${ms};databaseName=shop_activity`, 'test' as Role, { allow_clean: true }],
     ['scratch', `${ms};databaseName=shop_activity_scratch`, 'scratch' as Role],

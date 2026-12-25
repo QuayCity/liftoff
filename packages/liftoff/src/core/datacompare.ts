@@ -48,6 +48,8 @@ export type DataTable = {
   columns: DataColumn[]
   /** inserts with the key's value need IDENTITY_INSERT (SQL Server) or OVERRIDING SYSTEM VALUE (PostgreSQL) */
   identity: boolean
+  /** only the rows this SQL condition holds for (reference data) */
+  filter?: string
 }
 
 export type TableResult = {
@@ -107,8 +109,10 @@ interface Dialect {
 }
 
 /** `schema.table`; MySQL tables are in the URL's database and go by their name alone. */
-const tableName = (t: { schema: string; name: string }) => (t.schema ? `${t.schema}.${t.name}` : t.name)
-const keyId = (k: Key) => JSON.stringify(k)
+export const tableName = (t: { schema: string; name: string }) => (t.schema ? `${t.schema}.${t.name}` : t.name)
+/** What a table's rows are read from. The line end closes a comment in the condition. */
+const filtered = (t: DataTable, table: string) => (t.filter ? `(SELECT * FROM ${table} WHERE ${t.filter}\n)` : table)
+export const keyId = (k: Key) => JSON.stringify(k)
 
 const pg: Dialect = {
   q: quoteIdent,
@@ -214,7 +218,7 @@ const pg: Dialect = {
   },
 }
 
-const pgFrom = (t: DataTable) => `${quoteIdent(t.schema)}.${quoteIdent(t.name)} t`
+const pgFrom = (t: DataTable) => `${filtered(t, `${quoteIdent(t.schema)}.${quoteIdent(t.name)}`)} t`
 const pgRecord = (cols: string[]) => `row(${cols.map((c) => `t.${quoteIdent(c)}`).join(', ')})::text`
 /** 60 bits of the md5 of the row's text (record output is unambiguous: quotes, NULL as nothing). */
 const pgRowHash = (t: DataTable) => `('x' || substr(md5(${pgRecord(t.columns.map((c) => c.name))}), 1, 15))::bit(60)::bigint`
@@ -364,7 +368,7 @@ function msHint(c: Conn): Promise<string> {
   return h
 }
 
-const msFrom = (t: DataTable) => `${msQuote(t.schema)}.${msQuote(t.name)} t`
+const msFrom = (t: DataTable) => `${filtered(t, `${msQuote(t.schema)}.${msQuote(t.name)}`)} t`
 /**
  * The row as one text: each value as `<length>:<text>`, NULL as `-`. Lengths make it unambiguous
  * (no separator a value could contain), and NULL differs from ''. Three times faster than JSON.
@@ -499,7 +503,7 @@ const my: Dialect = {
   },
 }
 
-const myFrom = (t: DataTable) => `${myQuote(t.name)} t`
+const myFrom = (t: DataTable) => `${filtered(t, `${myQuote(t.name)}`)} t`
 /** A value as text that converts back exactly: binary as hex, BIT as a number, the rest as MySQL writes it. */
 function myText(c: DataColumn, alias = 't'): string {
   const col = `${alias}.${myQuote(c.name)}`
@@ -619,7 +623,7 @@ const ora: Dialect = {
   },
 }
 
-const oraFrom = (t: DataTable) => `${oraQuote(t.name)} t`
+const oraFrom = (t: DataTable) => `${filtered(t, `${oraQuote(t.name)}`)} t`
 /** A value as text that converts back exactly (numbers as written, dates and times in full, RAW as hex). */
 function oraText(c: DataColumn, alias = 't'): string {
   const col = `${alias}.${oraQuote(c.name)}`
@@ -761,7 +765,7 @@ const lite: Dialect = {
   },
 }
 
-const liteFrom = (t: DataTable) => `${liteQ(t.name)} t`
+const liteFrom = (t: DataTable) => `${filtered(t, `${liteQ(t.name)}`)} t`
 /** A value as its SQLite literal; NULL stays NULL. */
 const liteText = (col: string) => `CASE WHEN t.${liteQ(col)} IS NULL THEN NULL ELSE quote(t.${liteQ(col)}) END`
 /** Literals are self-delimiting ('it''s', 1, X'00', NULL), so joined with commas they say which row it is. */
@@ -780,6 +784,47 @@ function dialectOf(c: Conn): Dialect {
   const d = dialects[c.engine]
   if (!d) throw configError(`data compare is not available for ${c.engine} yet`)
   return d
+}
+
+/* ---------- whole tables, for reference data ---------- */
+
+export const tablesOf = (c: Conn, schemas: string[]) => dialectOf(c).tables(c, schemas)
+export const foreignKeysOf = (c: Conn, schemas: string[]) => dialectOf(c).foreignKeys(c, schemas)
+
+/** Every row (that `t.filter` holds for), values as text; refused above `max`. */
+export async function readAllRows(c: Conn, t: DataTable, max: number): Promise<[Key, (string | null)[]][]> {
+  const d = dialectOf(c)
+  const [n] = await d.fingerprint(c, t)
+  if (n > max) throw configError(`reference table ${tableName(t)} has ${n} rows; reference data is for small tables (up to ${max}). Limit it with where = "…", or use data-compare`)
+  const keys = (await d.pairs(c, t, 0, undefined)).map(([k]) => k)
+  const out: [Key, (string | null)[]][] = []
+  for (let i = 0; i < keys.length; i += 1000) {
+    const page = keys.slice(i, i + 1000)
+    const rows = await d.rows(c, t, page)
+    for (const k of page) {
+      const r = rows.get(keyId(k))
+      if (r) out.push([k, r])
+    }
+  }
+  return out
+}
+
+/** Writes the statements for a table's rows, for a script file. */
+export function rowWriter(engine: EngineName, t: DataTable) {
+  const d = dialects[engine]!
+  const fq = t.schema ? `${d.q(t.schema)}.${d.q(t.name)}` : d.q(t.name)
+  const isMs = engine === 'SQL Server'
+  const where = (k: Key) => t.key.map((name, i) => `${d.q(name)} = ${d.literal(t.columns.find((c) => c.name === name)!, k[i])}`).join(' AND ')
+  return {
+    insert: (r: (string | null)[]) => `INSERT INTO ${fq} (${t.columns.map((c) => d.q(c.name)).join(', ')})${!isMs && t.identity ? ' OVERRIDING SYSTEM VALUE' : ''} VALUES (${r.map((v, i) => d.literal(t.columns[i], v)).join(', ')});`,
+    update: (k: Key, r: (string | null)[], columns: number[]) => `UPDATE ${fq} SET ${columns.map((i) => `${d.q(t.columns[i].name)} = ${d.literal(t.columns[i], r[i])}`).join(', ')} WHERE ${where(k)};`,
+    remove: (k: Key) => `DELETE FROM ${fq} WHERE ${where(k)};`,
+    /** Statements as one step of a script (on SQL Server a batch, with IDENTITY_INSERT around inserts that need it). */
+    block(statements: string[], inserts = false): string {
+      const id = isMs && inserts && t.identity
+      return [...(id ? [`SET IDENTITY_INSERT ${fq} ON;`] : []), ...statements, ...(id ? [`SET IDENTITY_INSERT ${fq} OFF;`] : []), ...(isMs ? ['GO'] : [])].join('\n')
+    },
+  }
 }
 
 /* ---------- comparing ---------- */
@@ -1048,7 +1093,7 @@ export class DataSession {
     const isMs = this.a.engine === 'SQL Server'
     yield `-- Makes the rows of ${this.result.target} match ${this.result.source}\n-- Written by LiftOff ${new Date().toISOString()}. Review before running.\n`
     const fq = (t: DataTable) => (t.schema ? `${dl.q(t.schema)}.${dl.q(t.name)}` : dl.q(t.name))
-    const where = (t: DataTable, k: Key) => t.key.map((name, i) => `${dl.q(name)} = ${dl.literal(t.columns.find((c) => c.name === name)!, k[i])}`).join(' AND ')
+    const write = (t: DataTable) => rowWriter(this.a.engine, t)
     if (doDelete) {
       for (const id of [...order].reverse()) {
         const d = this.diffs.get(id)!
@@ -1060,7 +1105,7 @@ export class DataSession {
           continue
         }
         for (let i = 0; i < d.onlyInTarget.length; i += 1000) {
-          yield d.onlyInTarget.slice(i, i + 1000).map((k) => `DELETE FROM ${fq(d.table)} WHERE ${where(d.table, k)};`).join('\n') + '\n'
+          yield d.onlyInTarget.slice(i, i + 1000).map(write(d.table).remove).join('\n') + '\n'
         }
       }
     }
@@ -1076,9 +1121,8 @@ export class DataSession {
           const found = await dl.rows(this.a, t, keys)
           // One INSERT per key, so each copy of a duplicated row (no key) is inserted.
           const rows = keys.map((k) => found.get(keyId(k))).filter((r) => r !== undefined)
-          const overriding = !isMs && t.identity ? ' OVERRIDING SYSTEM VALUE' : ''
           for (let j = 0; j < rows.length; j += 1000) {
-            yield rows.slice(j, j + 1000).map((r) => `INSERT INTO ${fq(t)} (${cols.map((c) => dl.q(c.name)).join(', ')})${overriding} VALUES (${r.map((v, k) => dl.literal(cols[k], v)).join(', ')});`).join('\n') + '\n'
+            yield rows.slice(j, j + 1000).map(write(t).insert).join('\n') + '\n'
           }
         }
         if (isMs && t.identity) yield `SET IDENTITY_INSERT ${fq(t)} OFF;\n`
@@ -1092,8 +1136,8 @@ export class DataSession {
             const [s, o] = [ra.get(keyId(k)), rb.get(keyId(k))]
             if (!s || !o) continue
             // Only the columns that differ (never the key: rows are matched on it).
-            const set = cols.map((c, j) => [c, j] as const).filter(([c, j]) => s[j] !== o[j] && !t.key.includes(c.name))
-            if (set.length) out.push(`UPDATE ${fq(t)} SET ${set.map(([c, j]) => `${dl.q(c.name)} = ${dl.literal(c, s[j])}`).join(', ')} WHERE ${where(t, k)};`)
+            const set = cols.flatMap((c, j) => (s[j] !== o[j] && !t.key.includes(c.name) ? [j] : []))
+            if (set.length) out.push(write(t).update(k, s, set))
           }
           if (out.length) yield out.join('\n') + '\n'
         }

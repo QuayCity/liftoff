@@ -231,8 +231,11 @@ export const commands: Record<string, (a: Args, h: Host) => unknown> = {
   },
   check: (a, h) => {
     const cfg = load(a.path)
-    return checks.check(cfg, s(a, 'env'), undefined, { drift: b(a, 'drift'), changes: b(a, 'changes'), dryRun: b(a, 'dryRun'), rules: b(a, 'rules') }, h.log)
+    return checks.check(cfg, s(a, 'env'), undefined, { drift: b(a, 'drift'), changes: b(a, 'changes'), dryRun: b(a, 'dryRun'), rules: b(a, 'rules'), undo: b(a, 'undo') }, h.log)
   },
+  /** Drift: the script that reverts it, for the user to save; or a migration that keeps it, written and recorded. */
+  drift_revert: (a) => diff.driftFix(load(a.path), s(a, 'env'), a.changes as diff.Comparison['changes']).revert,
+  drift_keep: (a, h) => diff.keepDrift(load(a.path), s(a, 'env'), a.changes as diff.Comparison['changes'], h.log),
   migration_save: (a) => diff.save(load(a.path), s(a, 'fileName'), s(a, 'sql')),
   /** After a migration from Compare: recorded on dev when dev already has it (diff.recordWhereAlreadyThere). */
   migration_record_where_there: (a, h) => {

@@ -14,11 +14,11 @@ import { ENGINES, engineById, engineForUrl, engineOf, open } from '../core/db.ts
 import * as compare from '../core/compare.ts'
 import { DataSession } from '../core/datacompare.ts'
 import { adopt } from '../core/adopt.ts'
-import { misnamedNote, scan, versionNote } from '../core/migration.ts'
+import { misnamedNote, parseSeconds, scan, versionNote } from '../core/migration.ts'
 import { rebaseline } from '../core/rebaseline.ts'
 import { versionsAfter } from '../core/renumber.ts'
 import * as diff from '../core/diff.ts'
-import { asLiftoffError, configError, driftError, LiftoffError, modelAheadError } from '../core/errors.ts'
+import { asLiftoffError, configError, driftError, undoError, LiftoffError, modelAheadError } from '../core/errors.ts'
 import * as flyway from '../core/flyway.ts'
 import * as model from '../core/model.ts'
 import * as rules from '../core/rules.ts'
@@ -39,6 +39,7 @@ type Ctx = {
   json: boolean
   placeholders: [string, string][]
   lockTimeout?: number
+  statementTimeout?: number
   adhoc: Adhoc
 }
 
@@ -59,6 +60,7 @@ const GLOBAL: Record<string, OptionSpec> = {
   'output-type': { type: 'string', default: 'text', help: 'text or json', value: 'TYPE' },
   placeholder: { type: 'string', multiple: true, help: 'Value for a ${NAME} placeholder in the scripts, for this run (wins over liftoff.toml); repeatable', value: 'NAME=VALUE' },
   'lock-timeout': { type: 'string', help: 'Give up (exit 16) when another run still holds the lock on the database after this many seconds; without it, wait', value: 'SECONDS' },
+  'statement-timeout': { type: 'string', help: "Stop a script's statement that runs longer than this (90s, 10m, 2h); a script's own -- liftoff:timeout wins. Not on SQLite", value: 'TIME' },
   help: { type: 'boolean', short: 'h', help: 'Show help' },
   version: { type: 'boolean', short: 'V', help: 'Show the version' },
 }
@@ -100,6 +102,7 @@ function load(ctx: Ctx): Config {
     cfg = Config.load(ctx.root)
   }
   cfg.lockTimeout = ctx.lockTimeout
+  cfg.statementTimeout = ctx.statementTimeout
   if (a.locations !== undefined) cfg.project.migrations = a.locations
   if (a.schemas !== undefined) cfg.project.schemas = a.schemas
   if (a.defaultSchema !== undefined) cfg.project.schemas = [a.defaultSchema, ...cfg.project.schemas.filter((s) => s !== a.defaultSchema)]
@@ -321,7 +324,7 @@ const COMMANDS: Record<string, Command> = {
     },
   },
   check: {
-    help: 'Pre-deploy checks: drift, what the pending scripts change, the dry-run script, and the rules on the pending scripts. With no flags, runs all four. Exits 13 when drift is found, 15 when a rule at error severity fires.',
+    help: 'Pre-deploy checks: drift, what the pending scripts change, the dry-run script, and the rules on the pending scripts. With no flags, runs all four. Exits 13 when drift is found, 15 when a rule at error severity fires, 18 when an undo script does not work (--undo).',
     options: {
       drift: { type: 'boolean', help: 'Compare the environment with what its applied scripts build' },
       rules: { type: 'boolean', help: 'The rules (liftoff lint) on the scripts still pending on the environment' },
@@ -330,6 +333,10 @@ const COMMANDS: Record<string, Command> = {
       scratch: { type: 'string', help: 'Scratch environment rebuilt for the comparison (default: the first with role "scratch")' },
       report: { type: 'string', help: 'Also write a self-contained HTML report to this file', value: 'FILE' },
       sarif: { type: 'string', help: 'Also write the rule findings as SARIF to this file, for code scanning', value: 'FILE' },
+      undo: { type: 'boolean', help: 'Try the undo scripts of the pending scripts on the scratch database: run each script, undo it, compare the schema with the one before, and run it again' },
+      'fix-scripts': { type: 'string', help: 'When there is drift, write two scripts to this folder: one that reverts it, and a migration that keeps it', value: 'FOLDER' },
+      keep: { type: 'boolean', help: 'When there is drift, make it part of the scripts: write the migration that keeps it, and record it as applied on this environment' },
+      since: { type: 'string', help: 'With --undo: the scripts that are not on this git branch or commit yet (e.g. origin/main), instead of the pending ones; for pull requests', value: 'REF' },
       model: { type: 'boolean', help: 'Instead: fail (exit 14) when the schema model has changes no migration script makes; for pull requests' },
     },
     async run(ctx, v) {
@@ -342,12 +349,14 @@ const COMMANDS: Record<string, Command> = {
         process.stdout.write(ctx.json ? `${JSON.stringify({ ok: false, result: cmp, error: err.report() })}\n` : `Not covered by a migration script:\n${text}\n`)
         throw new Reported(err)
       }
-      const all = !(flag(v, 'drift') || flag(v, 'changes') || flag(v, 'dry-run') || flag(v, 'rules'))
+      const all = !(flag(v, 'drift') || flag(v, 'changes') || flag(v, 'dry-run') || flag(v, 'rules') || flag(v, 'undo'))
+      if ((str(v, 'fix-scripts') || flag(v, 'keep')) && !all && !flag(v, 'drift')) throw new UsageError('--fix-scripts and --keep go with --drift')
+      if (str(v, 'since') && !flag(v, 'undo')) throw new UsageError('--since goes with --undo')
       const r = await checks.check(
         cfg,
         ctx.env,
         str(v, 'scratch'),
-        { drift: all || flag(v, 'drift'), changes: all || flag(v, 'changes'), dryRun: all || flag(v, 'dry-run'), rules: all || flag(v, 'rules') },
+        { drift: all || flag(v, 'drift'), changes: all || flag(v, 'changes'), dryRun: all || flag(v, 'dry-run'), rules: all || flag(v, 'rules'), undo: flag(v, 'undo'), since: str(v, 'since') },
         log,
       )
       const report = str(v, 'report')
@@ -362,16 +371,37 @@ const COMMANDS: Record<string, Command> = {
         text.push(`${title}: ${list.length || 'none'}`)
         text.push(...list.map((c) => `  ${kindOf(c)} ${c.name}${c.destructive ? '  (may lose data)' : ''}${title === 'Pending changes' && r.drift_changed.includes(c.name) ? '  (drifted!)' : ''}`))
       }
+      const fixes = str(v, 'fix-scripts')
+      let fix_scripts: { revert: string; keep: string } | undefined
+      if (fixes && r.drift?.length) {
+        const f = diff.driftFix(cfg, r.environment, r.drift)
+        fs.mkdirSync(fixes, { recursive: true })
+        fix_scripts = { revert: path.join(fixes, f.revert.file_name), keep: path.join(fixes, f.keep.file_name) }
+        fs.writeFileSync(fix_scripts.revert, f.revert.sql)
+        fs.writeFileSync(fix_scripts.keep, f.keep.sql)
+        text.push(
+          `To revert the drift: run ${fix_scripts.revert} on ${r.environment} (review it first).`,
+          `To keep it: move ${fix_scripts.keep} to the migrations folder. ${r.environment} has the change already, so there ${diff.howToKeep(r.environment, f.keep)}.`,
+        )
+      }
+      const kept = flag(v, 'keep') && r.drift?.length ? await diff.keepDrift(cfg, r.environment, r.drift, log) : undefined
+      if (kept) text.push(`Kept in ${kept.file}${kept.recorded ? `, recorded as applied on ${r.environment}` : ''}. Commit it, so the other environments get the change too.`)
+      const extra = { ...(fix_scripts && { fix_scripts }), ...(kept && { kept }) }
       if (r.drift_changed.length) text.push(`Drifted, and changed by the pending scripts: ${r.drift_changed.join(', ')}. The deploy may fail on them, or undo a change made by hand.`)
       if (r.rules) text.push(`Rules: ${r.rules.errors} error(s), ${r.rules.warnings} warning(s)`, ...r.rules.findings.map((f) => `  ${findingLine(f)}`))
+      if (r.undo) {
+        const bad = checks.badUndos(r).length
+        text.push(`Undo scripts: ${r.undo.tested.length} tried, ${bad ? `${bad} with a problem` : 'all fine'}`)
+        text.push(...r.undo.tested.map((t) => `  ${t.problem ? `FAILED ${t.problem}` : `ok     ${t.undo}`}`), ...r.undo.not_tested.map((x) => `  not tried: ${x}`), ...r.undo.without_undo.map((x) => `  no undo script: ${x}`))
+      }
       if (r.dry_run_sql !== null) text.push(`Dry run:\n${r.dry_run_sql}`)
-      const failure = checks.hasDrift(r) ? driftError(r.environment) : r.rules?.errors ? rules.rulesError(r.rules) : undefined
+      const failure = checks.hasDrift(r) && !kept ? driftError(r.environment) : r.rules?.errors ? rules.rulesError(r.rules) : checks.badUndos(r).length ? undoError(checks.badUndos(r)) : undefined
       if (failure) {
         // The report is the useful part: print it, then fail with the exit code.
-        process.stdout.write(ctx.json ? `${JSON.stringify({ ok: false, result: r, error: failure.report() })}\n` : `${text.join('\n')}\n`)
+        process.stdout.write(ctx.json ? `${JSON.stringify({ ok: false, result: { ...r, ...extra }, error: failure.report() })}\n` : `${text.join('\n')}\n`)
         throw new Reported(failure)
       }
-      return [r, text.join('\n')]
+      return [{ ...r, ...extra }, text.join('\n')]
     },
   },
   lint: {
@@ -558,12 +588,13 @@ const COMMANDS: Record<string, Command> = {
     help: 'Write a CI workflow that runs the migrations',
     options: {
       stage: { type: 'string', multiple: true, help: 'Environments to deploy to, in order (repeat the flag; required)' },
-      platform: { type: 'string', default: 'github', help: 'Where it runs: github (GitHub Actions) or azure (Azure Pipelines)' },
+      platform: { type: 'string', default: 'github', help: 'Where it runs: github (GitHub Actions), azure (Azure Pipelines), gitlab (GitLab CI) or jenkins' },
       branch: { type: 'string', default: 'main', help: 'The branch whose pushes deploy' },
       'no-checks': { type: 'boolean', help: 'Leave out validate and the drift check' },
       model: { type: 'string', default: 'off', help: 'Pull requests and the schema model: off, check (fail when a model change has no migration script) or generate (write it and commit it to the pull request)' },
+      'test-undo': { type: 'boolean', help: 'Pull requests also try the undo scripts they add (check --undo) on a throwaway database' },
       install: { type: 'string', default: ci.DEFAULT_INSTALL, help: 'Command that installs liftoff on the runner' },
-      write: { type: 'boolean', help: 'Write .github/workflows/liftoff.yml or azure-pipelines.yml (otherwise print it)' },
+      write: { type: 'boolean', help: 'Write the file where the platform looks for it: .github/workflows/liftoff.yml, azure-pipelines.yml, .gitlab-ci.yml or Jenkinsfile (otherwise print it)' },
       force: { type: 'boolean', help: 'Replace an existing workflow file' },
     },
     async run(ctx, v) {
@@ -572,9 +603,9 @@ const COMMANDS: Record<string, Command> = {
       if (!stages.length) throw configError('--stage is required: name the environments to deploy to, in order')
       const m = str(v, 'model')
       if (m !== 'off' && m !== 'check' && m !== 'generate') throw new UsageError(`--model must be off, check or generate, not '${m}'`)
-      const platform = str(v, 'platform')
-      if (platform !== 'github' && platform !== 'azure') throw new UsageError(`--platform must be github or azure, not '${platform}'`)
-      const yaml = ci.workflow(cfg, { stages, branch: str(v, 'branch')!, checks: !flag(v, 'no-checks'), install: str(v, 'install')!, model: m, platform })
+      const platform = str(v, 'platform') as ci.Platform
+      if (!Object.hasOwn(ci.PLATFORMS, platform)) throw new UsageError(`--platform must be ${Object.keys(ci.PLATFORMS).join(', ')}, not '${platform}'`)
+      const yaml = ci.workflow(cfg, { stages, branch: str(v, 'branch')!, checks: !flag(v, 'no-checks'), install: str(v, 'install')!, model: m, undo: flag(v, 'test-undo'), platform })
       if (flag(v, 'write')) {
         const written = ci.write(cfg, yaml, flag(v, 'force'), platform)
         return [{ written }, `Wrote ${written}`]
@@ -948,12 +979,15 @@ async function main(argv: string[]): Promise<number> {
       return [p.slice(0, i), p.slice(i + 1)]
     })
     if (v['lock-timeout'] !== undefined && !/^\d+$/.test(v['lock-timeout'] as string)) throw new UsageError('--lock-timeout must be a whole number of seconds')
+    const statementTimeout = v['statement-timeout'] === undefined ? undefined : parseSeconds(v['statement-timeout'] as string)
+    if (v['statement-timeout'] !== undefined && !statementTimeout) throw new UsageError('--statement-timeout must be a time like 90s, 10m or 2h')
     const ctx: Ctx = {
       root: path.resolve(str(v, 'project-dir')!),
       env: str(v, 'environment') ?? (adhoc.url !== undefined ? 'default' : undefined),
       json,
       placeholders,
       lockTimeout: v['lock-timeout'] === undefined ? undefined : Number(v['lock-timeout']),
+      statementTimeout,
       adhoc,
     }
     const [result, text] = await command.run(ctx, v, extra[0])
@@ -977,6 +1011,14 @@ async function main(argv: string[]): Promise<number> {
   }
 }
 
+// Node ends with exit code 0 when nothing is left to wait for, also when a command never got its answer.
+let finished = false
+process.on('exit', () => {
+  if (finished) return
+  process.stderr.write('error: LiftOff stopped before the command was finished; check the state with liftoff info\n')
+  process.exitCode = 1
+})
 void main(process.argv.slice(2)).then((code) => {
+  finished = true
   process.exitCode = code
 })

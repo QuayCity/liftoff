@@ -33,6 +33,14 @@ export type Filter = {
   pattern: string
 }
 
+/** `[[reference_data]]`: a table whose rows are part of the schema (reference.ts) */
+export type ReferenceTable = {
+  /** `schema.name`, or the name alone */
+  table: string
+  /** a SQL condition: only these rows */
+  where?: string
+}
+
 export type Project = {
   name: string
   engine: string
@@ -97,8 +105,12 @@ export class Config {
   readonly environments: Map<string, Environment>
   /** `[rules]`: what liftoff lint checks in the scripts */
   readonly rules: RulesConfig
+  /** `[[reference_data]]` */
+  referenceData: ReferenceTable[] = []
   /** --lock-timeout: how many seconds to wait for another run; without it, as long as it takes */
   lockTimeout?: number
+  /** --statement-timeout: how many seconds a statement of a script may take; without it, as long as it takes */
+  statementTimeout?: number
 
   constructor(root: string, project: Project, environments: Map<string, Environment>, rules: RulesConfig = NO_RULES) {
     this.root = root
@@ -154,7 +166,9 @@ export class Config {
         placeholders: {},
       })
     }
-    return new Config(root, project, environments, parseRules(table.rules))
+    const cfg = new Config(root, project, environments, parseRules(table.rules))
+    cfg.referenceData = toReferenceData(table.reference_data)
+    return cfg
   }
 
   /** A project without liftoff.toml, for one-off CLI runs with `-url` (Flyway style). */
@@ -254,6 +268,12 @@ function toProject(t: Record<string, unknown>): Project {
   }
   if (t.placeholders !== undefined) p.placeholders = stringMap(t.placeholders, 'project.placeholders')
   return p
+}
+
+function toReferenceData(v: unknown): ReferenceTable[] {
+  if (v === undefined) return []
+  if (!Array.isArray(v)) throw configError(`${PROJECT_FILE}: write reference data as [[reference_data]], one per table`)
+  return v.map((t: Record<string, unknown>) => ({ table: str(t.table, 'reference_data.table'), ...(t.where !== undefined && { where: str(t.where, 'reference_data.where') }) }))
 }
 
 function toEnvironment(name: string, t: Record<string, unknown>): Environment {

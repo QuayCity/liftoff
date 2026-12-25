@@ -7,10 +7,9 @@ import type { ChangeKind } from './changes.ts'
 import type { Config } from './config.ts'
 import type { Change } from './changes.ts'
 import { dialect, open, type Conn } from './db.ts'
-import { diffSchemas, modelOf, notComparedBetween, rebuildScratch, scratchEnv, type Comparison } from './diff.ts'
+import { diffSchemas, filesOf, modelOf, notComparedBetween, rebuildScratch, scratchEnv, type Comparison } from './diff.ts'
 import { configError, DbError, ModelInvalidError } from './errors.ts'
 import { quiet, type Log } from './runner.ts'
-import { ops } from './engines.ts'
 
 export const FOLDER = 'schema-model'
 
@@ -27,7 +26,7 @@ export type ModelChange = {
 }
 
 /** The folders objects are filed under: <type>/<schema>.<name>.sql. */
-const TYPES = new Set(['tables', 'views', 'materialized-views', 'functions', 'procedures', 'triggers', 'sequences', 'types', 'domains'])
+const TYPES = new Set(['tables', 'views', 'materialized-views', 'functions', 'procedures', 'triggers', 'sequences', 'types', 'domains', 'data'])
 
 /**
  * LiftOff 0.1 filed objects as <schema>/<type>/<name>.sql. Moves those files to
@@ -104,8 +103,7 @@ export async function status(cfg: Config, dev: string | undefined, log: Log = qu
   const c = await open(name, env)
   try {
     const s = await modelOf(cfg, c)
-    const files = ops[s.engine].files(s.model)
-    return compareFiles(readFolder(cfg.root, log), files)
+    return compareFiles(readFolder(cfg.root, log), filesOf(s))
   } finally {
     await c.close()
   }
@@ -130,7 +128,7 @@ export function save(cfg: Config, changes: ModelChange[]): number {
 /* ---------- the schema model as the source of truth ---------- */
 
 /** Which kinds of object are created first; dependencies the order misses are retried. */
-const ORDER = ['extensions', 'types', 'domains', 'sequences', 'tables', 'functions', 'views', 'materialized-views', 'procedures', 'triggers']
+const ORDER = ['extensions', 'types', 'domains', 'sequences', 'tables', 'data', 'functions', 'views', 'materialized-views', 'procedures', 'triggers']
 const rank = (file: string) => {
   const kind = file.split('/').at(-2) ?? ''
   const i = ORDER.indexOf(kind)

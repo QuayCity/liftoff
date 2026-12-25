@@ -114,12 +114,28 @@ the JSON, a section in the report): that deploy may fail on it, or quietly undo 
 hand. Sort those out first.
 
 Decide which is right:
-- **The change should stay:** make the same change in dev and write a migration
-  (`liftoff generate`). Its `CREATE` or `ALTER` may then fail on prod, where the object already
-  exists: edit the script to skip what is there (`IF NOT EXISTS`, `IF COL_LENGTH(…) IS NULL`), or
-  remove the change from prod first.
-- **The change should go:** undo it on the database by hand, or with
-  `liftoff compare --source migrations --target prod --script fix.sql` (see [Compare](compare.md)).
+- **The change should stay:** `liftoff -e prod check --drift --keep` writes it as the next migration
+  and records that migration as applied on prod, which has the change already. Commit the script,
+  and the other environments get the change too. When older scripts are still pending on prod, the
+  migration is written but not recorded; LiftOff prints what to run.
+- **The change should go:** `liftoff -e prod check --drift --fix-scripts fixes` writes
+  `fixes/revert-drift-prod.sql`, which puts prod back to what its scripts build. Read it before you
+  run it: what was added by hand is dropped, with its data. The folder also gets the migration that
+  keeps the change, if you want to compare the two.
+
+The desktop app and VS Code have both as buttons under the drift they found.
+
+### Do the undo scripts work? `check --undo`
+
+```sh
+liftoff -e prod check --undo                  # the scripts pending on prod
+liftoff check --undo --since origin/main      # the scripts a branch adds
+```
+
+builds the scratch database, then for each script: runs it, runs its undo script, compares the
+schema with the one from before, and runs the script again. It exits with **18** when an undo script
+fails, leaves something behind or takes too much away, and lists the scripts that have no undo
+script. It looks at the schema, not at your data. `liftoff ci --test-undo` adds it to pull requests.
 
 ## Check the history: `validate`
 
@@ -216,6 +232,9 @@ Every command exits with one of these, so scripts and pipelines can act on them:
 | 13 | drift found |
 | 14 | the schema model has changes no migration makes |
 | 15 | a rule at error severity fired on a script (`lint`, `check`; see [Rules](rules.md)) |
+| 16 | another run holds the lock on the database, and `--lock-timeout` ran out; or it took the lock over during this run |
+| 17 | a script's condition does not hold (see [Conditions](scripts.md#conditions)) |
+| 18 | an undo script does not work (`check --undo`) |
 
 With `--output-type json`, every command prints one JSON object on stdout: `{"ok": true, …}`, or
 `{"ok": false, "error": {"code": "…", "exit_code": 12, "message": "…"}}`. Progress messages go

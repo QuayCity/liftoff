@@ -10,7 +10,7 @@ import { MigrationError } from '../src/core/errors.ts'
 import * as model from '../src/core/model.ts'
 import { MySqlConn } from '../src/core/mysql.ts'
 import * as runner from '../src/core/runner.ts'
-import { project, sql, succeeds } from './helpers.ts'
+import { limitsAndConditions, lostConnection, referenceRows, project, sql, succeeds } from './helpers.ts'
 
 const base = process.env.LIFTOFF_TEST_MYSQL
 
@@ -275,4 +275,25 @@ test('MySQL: session variables do not reach the next script; the lock wait ends'
     await held.release()
     await c.close()
   }
+})
+
+test('MySQL: time limits and conditions', { skip: !base && 'set LIFTOFF_TEST_MYSQL' }, async () => {
+  const p = project('mysql', [['test', `${base}/shop_test`, 'test', { allow_clean: true }]])
+  await runner.clean(p.cfg(), 'test')
+  await limitsAndConditions(p, (s) => `do sleep(${s});`, ['select true', 'select count(*) = 0 from slow_one'], ['select false', 'select count(*) from slow_one', 'select 1 from dual where false', 'select null'])
+})
+
+test('MySQL: reference data', { skip: !base && 'set LIFTOFF_TEST_MYSQL' }, async () => {
+  await fresh('ref_dev', 'ref_test', 'ref_scratch')
+  await referenceRows(project('mysql', [['dev', `${base}/ref_dev`, 'dev'], ['test', `${base}/ref_test`, 'test'], ['scratch', `${base}/ref_scratch`, 'scratch']]))
+})
+
+test('MySQL: the connection is lost during a script', { skip: !base && 'set LIFTOFF_TEST_MYSQL' }, async () => {
+  await fresh('lost_test')
+  const p = project('mysql', [['test', `${base}/lost_test`, 'test']])
+  await lostConnection(p, 'do sleep(20);', async () => {
+    const c = await MySqlConn.open('admin', { url: `${base}/mysql`, role: 'prod', allow_clean: false, placeholders: {} })
+    for (const [id] of await c.query("select id from information_schema.processlist where db = 'lost_test'")) await c.batch(`kill ${id}`)
+    await c.close()
+  })
 })

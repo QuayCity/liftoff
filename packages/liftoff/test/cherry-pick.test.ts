@@ -6,7 +6,7 @@ import type { Role } from '../src/core/config.ts'
 import { LiftoffError } from '../src/core/errors.ts'
 import * as runner from '../src/core/runner.ts'
 import { SqlServerConn } from '../src/core/sqlserver.ts'
-import { pgSchemaReset, project, sql } from './helpers.ts'
+import { pgSchemaReset, project, sql, msDatabases } from './helpers.ts'
 
 const pg = process.env.LIFTOFF_TEST_PG
 const ms = process.env.LIFTOFF_TEST_MSSQL
@@ -61,9 +61,7 @@ test('migrate --only on PostgreSQL', { skip: !pg && 'set LIFTOFF_TEST_PG' }, asy
 })
 
 test('migrate --only on SQL Server', { skip: !ms && 'set LIFTOFF_TEST_MSSQL' }, async () => {
-  const master = await SqlServerConn.open('master', { url: `${ms};databaseName=master`, role: 'prod', allow_clean: false, placeholders: {} })
-  await master.batch(`IF DB_ID('shop_pick') IS NOT NULL BEGIN ALTER DATABASE [shop_pick] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [shop_pick]; END; CREATE DATABASE [shop_pick];`)
-  await master.close()
+  await msDatabases(ms!, ['shop_pick'])
   const p = project('sqlserver', [['test', `${ms};databaseName=shop_pick`, 'test' as Role]])
   await story(p, (n) => `CREATE TABLE dbo.${n} (id int PRIMARY KEY);`)
 })

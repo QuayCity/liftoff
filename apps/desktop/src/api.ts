@@ -31,7 +31,7 @@ export type Project = {
 export type Recent = { name: string; path: string; exists: boolean }
 export type EnvInput = { url: string; user: string | null; password: string | null; role: Role; allow_clean: boolean }
 export type ServerInfo = { version: string; user: string; database: string; /** e.g. the connection is not encrypted */ warning?: string }
-export type State = 'pending' | 'applied' | 'failed' | 'outdated' | 'ignored' | 'below_baseline' | 'missing' | 'baseline' | 'future' | 'excluded'
+export type State = 'pending' | 'applied' | 'failed' | 'outdated' | 'ignored' | 'below_baseline' | 'missing' | 'baseline' | 'future' | 'excluded' | 'skipped'
 export type MigrationInfo = {
   kind: 'versioned' | 'repeatable' | 'undo' | 'baseline'; version: string | null; description: string; script: string
   state: State; installed_on: string | null; execution_time_ms: number | null; checksum_mismatch: boolean
@@ -91,7 +91,9 @@ export type CustomRule = { id: string; pattern: string; message: string; severit
 export type BuiltinRule = { id: string; help: string; engine: Engine | null; default: Severity; needs_pattern: boolean; severity: Severity; pattern: string | null }
 export type RulesView = { builtin: BuiltinRule[]; custom: CustomRule[] }
 export type RulesConfig = { settings: Record<string, { severity: Severity; pattern?: string }>; custom: CustomRule[] }
-export type CheckReport = { environment: string; applied_up_to: string | null; drift: Change[] | null; changes: Change[] | null; dry_run_sql: string | null; rules: LintReport | null; not_compared: string[] }
+/** Each versioned script run, undone and run again on the scratch database. */
+export type UndoReport = { tested: { script: string; undo: string; differences: Change[]; problem?: string }[]; without_undo: string[]; not_tested: string[] }
+export type CheckReport = { undo?: UndoReport | null; environment: string; applied_up_to: string | null; drift: Change[] | null; changes: Change[] | null; dry_run_sql: string | null; rules: LintReport | null; not_compared: string[] }
 export type Comparison = { changes: Change[]; not_compared: string[] }
 export type LogEvent = { level: 'info' | 'warn'; message: string }
 export type ScriptView = { kind: 'versioned' | 'repeatable' | 'undo' | 'baseline'; version: string | null; description: string; file_name: string; sql: string }
@@ -99,8 +101,8 @@ export type ConvertReport = { source: string; written: string; environments: str
 export type HistoryImport = { environment: string; imported: number; skipped: string[]; edited: string[]; attention: string[] }
 export type GitStatus = { branch: string | null; upstream: string | null; ahead: number; behind: number; files: { path: string; change: string }[] }
 export type ModelChange = { path: string; object_type: string; kind: 'added' | 'changed' | 'removed'; before: string | null; after: string | null }
-export type CiPlatform = 'github' | 'azure'
-export type CiOptions = { stages: string[]; branch: string; checks: boolean; install: string; model?: 'off' | 'check' | 'generate'; platform?: CiPlatform }
+export type CiPlatform = 'github' | 'azure' | 'gitlab' | 'jenkins'
+export type CiOptions = { stages: string[]; branch: string; checks: boolean; install: string; model?: 'off' | 'check' | 'generate'; undo?: boolean; platform?: CiPlatform }
 export type ObjectCommit = { sha: string; short: string; author: string; date: string; message: string; path: string; deleted: boolean }
 export type RepairReport = { removed_failed: string[]; realigned: string[]; forgotten: string[] }
 /** One run against a database, from its activity table. `id` is the deployment id. */
@@ -293,7 +295,11 @@ type Api = {
   changesDiff(path: string): Promise<Comparison>
   migrationGenerate(path: string, changes: Change[], description: string, withUndo: boolean): Promise<Generated>
   undo(path: string, env: string): Promise<{ script: string; version: string | null }>
-  check(path: string, env: string, opts: { drift: boolean; changes: boolean; dryRun: boolean; rules: boolean }): Promise<CheckReport>
+  check(path: string, env: string, opts: { drift: boolean; changes: boolean; dryRun: boolean; rules: boolean; undo?: boolean }): Promise<CheckReport>
+  /** Drift: a script that puts the environment back to what its scripts build. */
+  driftRevert(path: string, env: string, changes: Change[]): Promise<{ file_name: string; sql: string }>
+  /** Drift: the next migration, holding the change; recorded on the environment unless older scripts are pending there. */
+  driftKeep(path: string, env: string, changes: Change[]): Promise<{ file: string; recorded: boolean }>
   migrationSave(path: string, fileName: string, sql: string): Promise<string>
   /** Compare two sides: an environment name, a database URL, 'model', 'migrations' or 'snapshot:<file>' */
   compareRun(path: string, source: string, target: string): Promise<CompareResult>
@@ -372,7 +378,9 @@ const real: Api = {
   changesDiff: (path) => invoke('changes_diff', { path }),
   migrationGenerate: (path, changes, description, withUndo) => invoke('migration_generate', { path, changes, description, withUndo }),
   undo: (path, env) => invoke('undo', { path, env }),
-  check: (path, env, o) => invoke('check', { path, env, drift: o.drift, changes: o.changes, dryRun: o.dryRun, rules: o.rules }),
+  check: (path, env, o) => invoke('check', { path, env, drift: o.drift, changes: o.changes, dryRun: o.dryRun, rules: o.rules, undo: o.undo }),
+  driftRevert: (path, env, changes) => invoke('drift_revert', { path, env, changes }),
+  driftKeep: (path, env, changes) => invoke('drift_keep', { path, env, changes }),
   migrationSave: (path, fileName, sql) => invoke('migration_save', { path, fileName, sql }),
   compareRun: (path, source, target) => invoke('compare_run', { path, source, target }),
   compareScript: (sourceLabel, targetLabel, changes) => invoke('compare_script', { sourceLabel, targetLabel, changes }),
@@ -660,7 +668,7 @@ const fakeApi: Api = {
   ciWorkflow: async (_p, o) => o.platform === 'azure'
     ? `# Written by LiftOff.\ntrigger:\n  branches:\n    include: ['${o.branch}']\nstages:\n` + o.stages.map((s, i) => `- stage: migrate_${s}\n  dependsOn: ${i ? `migrate_${o.stages[i - 1]}` : '[]'}\n  jobs:\n  - deployment: migrate\n    environment: '${s}'\n`).join('')
     : `# Written by LiftOff.\nname: Database migrations\non:\n  push:\n    branches: ['${o.branch}']\njobs:\n` + o.stages.map((s, i) => `  ${s}:\n    runs-on: ubuntu-latest\n${i ? `    needs: ${o.stages[i - 1]}\n` : ''}    steps:\n      - run: liftoff --environment '${s}' migrate\n`).join(''),
-  ciWrite: async (path, _yaml, _overwrite, platform) => `${path}/${platform === 'azure' ? 'azure-pipelines.yml' : '.github/workflows/liftoff.yml'}`,
+  ciWrite: async (path, _yaml, _overwrite, platform) => `${path}/${{ github: '.github/workflows/liftoff.yml', azure: 'azure-pipelines.yml', gitlab: '.gitlab-ci.yml', jenkins: 'Jenkinsfile' }[platform]}`,
   gitStatus: async () => {
     await wait()
     return { branch: 'main', upstream: 'origin/main', ahead: fake.gitAhead, behind: 0, files: fake.gitFiles }
@@ -817,6 +825,9 @@ const fakeApi: Api = {
       drift: o.drift ? (env === 'staging' ? [drifted] : []) : null,
       changes: o.changes ? fakeInfo(env).filter((i) => i.state === 'pending').map((i) => ({ ...drifted, id: `table:${i.description}`, name: `public.${i.description.replaceAll(' ', '_')}`, kind: 'added' as const, before: null })) : null,
       not_compared: [],
+      undo: o.undo
+        ? { tested: [{ script: 'V0002__add_orders.sql', undo: 'U0002__add_orders.sql', differences: [] }, { script: 'V0003__add_notes.sql', undo: 'U0003__add_notes.sql', differences: [], problem: 'the undo script leaves a difference: index public.notes_idx' }], without_undo: ['V0001__init.sql'], not_tested: [] }
+        : null,
       rules: o.rules
         ? {
             scripts: fakeInfo(env).filter((i) => i.state === 'pending').map((i) => i.script),
@@ -831,6 +842,8 @@ const fakeApi: Api = {
       dry_run_sql: o.dryRun ? `-- Dry run for ${env}: nothing below has been executed.\n\n-- V0003__tax_function.sql\nBEGIN;\ncreate function tax(amount numeric) ...;\nCOMMIT;\n` : null,
     }
   },
+  driftRevert: async (_p, env) => ({ file_name: `revert-drift-${env}.sql`, sql: 'ALTER TABLE public.orders DROP COLUMN hotfix;\n' }),
+  driftKeep: async (path, env) => ({ file: `${path}/migrations/V0009__keep_drift_on_${env}.sql`, recorded: true }),
   migrationSave: async (path, fileName) => `${path}/migrations/${fileName}`,
   onLog: async (cb) => {
     logListeners.add(cb)

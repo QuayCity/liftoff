@@ -12,7 +12,7 @@ import { ModelInvalidError } from '../src/core/errors.ts'
 import * as model from '../src/core/model.ts'
 import * as runner from '../src/core/runner.ts'
 import { SqlServerConn } from '../src/core/sqlserver.ts'
-import { pgSchemaReset, project, sql } from './helpers.ts'
+import { pgSchemaReset, project, sql, msDatabases } from './helpers.ts'
 
 const pgBase = process.env.LIFTOFF_TEST_PG
 const msBase = process.env.LIFTOFF_TEST_MSSQL
@@ -111,11 +111,7 @@ test('PostgreSQL: dev -> schema model -> migration, then a hand edit of the mode
 })
 
 test('SQL Server: dev -> schema model -> migration', { skip: !msBase && 'set LIFTOFF_TEST_MSSQL' }, async () => {
-  const master = await SqlServerConn.open('master', { url: `${msBase};databaseName=master`, role: 'prod', allow_clean: false, placeholders: {} })
-  for (const db of ['shop_dev', 'shop_scratch']) {
-    await master.batch(`IF DB_ID('${db}') IS NOT NULL BEGIN ALTER DATABASE [${db}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [${db}]; END; CREATE DATABASE [${db}];`)
-  }
-  await master.close()
+  await msDatabases(msBase!, ['shop_dev', 'shop_scratch'])
   const p = project('sqlserver', [['dev', `${msBase};databaseName=shop_dev`, 'dev']])
   const cleanup = ciScratch(`${msBase};databaseName=shop_scratch`)
   try {

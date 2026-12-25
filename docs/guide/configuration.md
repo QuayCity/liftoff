@@ -316,6 +316,11 @@ left alone.
 `[rules]` sets how strict `liftoff lint` and `liftoff check` are with your scripts: a severity
 per rule, naming patterns and your own rules. See [Rules on your scripts](rules.md#settings-rules-in-liftofftoml).
 
+## Reference data
+
+`[[reference_data]]` names a table whose rows are part of the schema model and of every comparison,
+with an optional `where`. See [Reference data](schema-model.md#reference-data).
+
 ## Filters
 
 Filters leave objects out of comparisons: `diff`, `generate`, `check`, `compare`, `model` and

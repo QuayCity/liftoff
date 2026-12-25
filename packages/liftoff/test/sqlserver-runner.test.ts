@@ -7,7 +7,7 @@ import { saveProject } from '../src/core/config.ts'
 import { LiftoffError, MigrationError } from '../src/core/errors.ts'
 import * as runner from '../src/core/runner.ts'
 import { SqlServerConn } from '../src/core/sqlserver.ts'
-import { project, sql, succeeds } from './helpers.ts'
+import { limitsAndConditions, lostConnection, referenceRows, project, sql, succeeds, msDatabases } from './helpers.ts'
 
 const base = process.env.LIFTOFF_TEST_MSSQL
 
@@ -17,9 +17,7 @@ test('the SQL Server sample project runs and undoes', { skip: !base && 'set LIFT
   const fs = await import('node:fs')
   const os = await import('node:os')
   const path = await import('node:path')
-  const master = await SqlServerConn.open('master', { url: `${base};databaseName=master`, role: 'prod', allow_clean: false, placeholders: {} })
-  await master.batch(`IF DB_ID('shop_sample') IS NOT NULL BEGIN ALTER DATABASE [shop_sample] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [shop_sample]; END; CREATE DATABASE [shop_sample];`)
-  await master.close()
+  await msDatabases(base!, ['shop_sample'])
   const root = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'lo-mssample-')), 'sample')
   createSample(root, 'sqlserver')
   saveEnvironment(root, 'test', { url: `${base};databaseName=shop_sample`, role: 'test', allow_clean: false, placeholders: {} }, true, false)
@@ -45,11 +43,7 @@ test('a batch with several SQL Server errors reports every one of them', { skip:
 })
 
 test('the runner on SQL Server', { skip: !base && 'set LIFTOFF_TEST_MSSQL' }, async () => {
-  const master = await SqlServerConn.open('master', { url: `${base};databaseName=master`, role: 'prod', allow_clean: false, placeholders: {} })
-  for (const db of ['shop_test', 'shop_dev']) {
-    await master.batch(`IF DB_ID('${db}') IS NOT NULL BEGIN ALTER DATABASE [${db}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [${db}]; END; CREATE DATABASE [${db}];`)
-  }
-  await master.close()
+  await msDatabases(base!, ['shop_test', 'shop_dev'])
   const p = project('sqlserver', [
     ['test', `${base};databaseName=shop_test`, 'test'],
     ['dev', `${base};databaseName=shop_dev`, 'dev', { allow_clean: true }],
@@ -84,9 +78,9 @@ test('the runner on SQL Server', { skip: !base && 'set LIFTOFF_TEST_MSSQL' }, as
 
   // 3. Fixed, plus a script that cannot run in a transaction.
   p.write('V2__broken.sql', 'CREATE TABLE dbo.half_done (id int);\n')
-  p.write('V3__recovery.sql', 'ALTER DATABASE CURRENT SET RECOVERY SIMPLE;\n')
+  p.write('V3__statistics.sql', 'ALTER DATABASE CURRENT SET AUTO_UPDATE_STATISTICS ON;\n')
   const r3 = await runner.migrate(cfg, 'test')
-  assert.deepEqual(r3.applied.map((a) => [a.script, a.transactional]), [['V2__broken.sql', true], ['V3__recovery.sql', false]])
+  assert.deepEqual(r3.applied.map((a) => [a.script, a.transactional]), [['V2__broken.sql', true], ['V3__statistics.sql', false]])
 
   // 4. An edited script is caught and repair realigns it; undo runs the U script.
   p.write('V2__broken.sql', 'CREATE TABLE dbo.half_done (id int, x int);\n')
@@ -143,7 +137,7 @@ test('the runner on SQL Server', { skip: !base && 'set LIFTOFF_TEST_MSSQL' }, as
   await runner.repair(cfg, 'test')
   p.remove('V91__half.sql')
   // One left open outside LiftOff's transaction is rolled back, and the failure recorded.
-  p.write('V91__open.sql', 'ALTER DATABASE CURRENT SET RECOVERY SIMPLE;\nGO\nBEGIN TRAN;\nCREATE TABLE dbo.own_d (id int);\nGO\nINSERT INTO dbo.no_such_table VALUES (1);\n')
+  p.write('V91__open.sql', 'ALTER DATABASE CURRENT SET AUTO_UPDATE_STATISTICS ON;\nGO\nBEGIN TRAN;\nCREATE TABLE dbo.own_d (id int);\nGO\nINSERT INTO dbo.no_such_table VALUES (1);\n')
   await assert.rejects(runner.migrate(cfg, 'test'), /no_such_table/)
   assert.equal(await state('test', 'V91__open.sql'), 'failed')
   assert.ok(await succeeds(cfg, 'test', "IF OBJECT_ID(N'dbo.own_d') IS NOT NULL THROW 50000, 'kept', 1;"))
@@ -155,10 +149,12 @@ test('SQL Server: SET options, USE and EXECUTE AS do not reach the next script; 
   const p = project('sqlserver', [['test', `${base};databaseName=shop_test`, 'test', { allow_clean: true }]])
   const cfg = p.cfg()
   await runner.clean(cfg, 'test')
+  // Azure SQL has no USE of another database.
+  const other = (await succeeds(cfg, 'test', 'USE master')) ? 'USE master;\n' : ''
   p.write('V1__set.sql', "CREATE TABLE dbo.a (id int);\nGO\nSET XACT_ABORT OFF; SET ANSI_NULLS OFF; SET DATEFORMAT dmy; SET LANGUAGE French; SET LOCK_TIMEOUT 5; SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;\nGO\nIF USER_ID('lo_limited') IS NULL CREATE USER lo_limited WITHOUT LOGIN;\nGO\nEXECUTE AS USER = 'lo_limited';\n")
   p.write(
     'V2__next.sql',
-    "IF USER_NAME() = 'lo_limited' OR @@LANGUAGE <> 'us_english' OR @@LOCK_TIMEOUT <> -1 OR (@@OPTIONS & 16384) = 0 OR (@@OPTIONS & 32) = 0 THROW 50000, 'carried over', 1;\nGO\nIF CAST('02/01/2026' AS date) <> '2026-02-01' THROW 50000, 'date format', 1;\nIF (SELECT transaction_isolation_level FROM sys.dm_exec_sessions WHERE session_id = @@SPID) <> 2 THROW 50000, 'isolation', 1;\nGO\nUSE master;\n",
+    "IF USER_NAME() = 'lo_limited' OR @@LANGUAGE <> 'us_english' OR @@LOCK_TIMEOUT <> -1 OR (@@OPTIONS & 16384) = 0 OR (@@OPTIONS & 32) = 0 THROW 50000, 'carried over', 1;\nGO\nIF CAST('02/01/2026' AS date) <> '2026-02-01' THROW 50000, 'date format', 1;\nIF (SELECT transaction_isolation_level FROM sys.dm_exec_sessions WHERE session_id = @@SPID) <> 2 THROW 50000, 'isolation', 1;\nGO\n" + other,
   )
   p.write('V3__database.sql', "IF DB_NAME() <> 'shop_test' THROW 50000, 'another database', 1;\n")
   assert.deepEqual((await runner.migrate(cfg, 'test')).applied.map((a) => a.script), ['V1__set.sql', 'V2__next.sql', 'V3__database.sql'])
@@ -171,4 +167,24 @@ test('SQL Server: SET options, USE and EXECUTE AS do not reach the next script; 
     await held.release()
     await c.close()
   }
+})
+
+test('SQL Server: time limits and conditions', { skip: !base && 'set LIFTOFF_TEST_MSSQL' }, async () => {
+  const p = project('sqlserver', [['test', `${base};databaseName=shop_test`, 'test', { allow_clean: true }]])
+  await runner.clean(p.cfg(), 'test')
+  await limitsAndConditions(p, (s) => `waitfor delay '00:00:${String(s).padStart(2, '0')}'`, ['select cast(1 as bit)', 'select count(*) from sys.objects'], ['select cast(0 as bit)', 'select count(*) from dbo.slow_one', 'select 1 where 1 = 0', 'select null'])
+})
+
+test('SQL Server: reference data', { skip: !base && 'set LIFTOFF_TEST_MSSQL' }, async () => {
+  await msDatabases(base!, ['ref_dev', 'ref_test', 'ref_scratch'])
+  await referenceRows(project('sqlserver', [['dev', `${base};databaseName=ref_dev`, 'dev'], ['test', `${base};databaseName=ref_test`, 'test'], ['scratch', `${base};databaseName=ref_scratch`, 'scratch']]))
+})
+
+test('SQL Server: the connection is lost during a script; a file with a byte order mark', { skip: !base && 'set LIFTOFF_TEST_MSSQL' }, async () => {
+  await msDatabases(base!, ['lost_test'])
+  const p = project('sqlserver', [['test', `${base};databaseName=lost_test`, 'test']])
+  await lostConnection(p, "waitfor delay '00:00:20';", () =>
+    sql(p.cfg(), 'test', "declare @s varchar(max) = ''; select @s += 'kill ' + cast(session_id as varchar) + ';' from sys.dm_exec_sessions where database_id = db_id() and session_id <> @@spid; exec(@s)"))
+  p.write('V4__bom.sql', '\ufeffcreate table bom (id int);\n')
+  assert.equal((await runner.migrate(p.cfg(), 'test')).applied.length, 1)
 })

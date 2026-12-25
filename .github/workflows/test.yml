@@ -121,6 +121,13 @@ jobs:
         ports: ['51621:1521']
         options: >-
           --health-cmd healthcheck.sh --health-interval 5s --health-timeout 5s --health-retries 120
+      # The Azure SQL Database engine: it refuses what the service refuses (USE, SET RECOVERY, …).
+      azuresql:
+        image: mcr.microsoft.com/mssql/azure-sql-db-server:latest@sha256:a3591ad6a6b0e47e768de141cd211c0bef2bf0b739cec0ff21b777894d6b411a
+        env:
+          ACCEPT_EULA: 'Y'
+          MSSQL_SA_PASSWORD: Liftoff!2026
+        ports: ['52433:1433']
     env:
       LIFTOFF_TEST_MYSQL: mysql://root:liftoff@localhost:53306
       LIFTOFF_TEST_ORACLE: oracle://system:liftoff@localhost:51621/FREEPDB1
@@ -137,6 +144,16 @@ jobs:
       - name: Against MySQL and Oracle
         working-directory: packages/liftoff
         run: node --test --test-concurrency=1 test/mysql.test.ts test/oracle.test.ts
+      - name: The SQL Server tests on the Azure SQL Database engine
+        working-directory: packages/liftoff
+        env:
+          LIFTOFF_TEST_MSSQL: sqlserver://localhost:52433;encrypt=true;trustServerCertificate=true;user=sa;password=Liftoff!2026
+        run: |
+          for _ in $(seq 1 60); do
+            docker exec ${{ job.services.azuresql.id }} /opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P 'Liftoff!2026' -Q 'select 1' > /dev/null 2>&1 && break
+            sleep 2
+          done
+          node --test --test-concurrency=1 test/sqlserver-runner.test.ts test/sqlserver-diff.test.ts test/adopt.test.ts test/activity.test.ts test/cherry-pick.test.ts test/datacompare.test.ts test/model-source.test.ts
 
   desktop:
     name: Desktop app screens

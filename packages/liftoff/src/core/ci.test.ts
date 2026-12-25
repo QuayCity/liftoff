@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
+import * as path from 'node:path'
 import { test } from 'node:test'
-import { DEFAULT_INSTALL, azurePipelines, fileFor, githubActions, workflow } from './ci.ts'
+import { DEFAULT_INSTALL, azurePipelines, gitlabCi, jenkinsfile, write, fileFor, githubActions, workflow } from './ci.ts'
 import { Config, type Environment, type Role } from './config.ts'
 import { VERSION } from './version.ts'
 
@@ -100,4 +101,56 @@ test('Azure Pipelines: checks on pull requests, stages in order with mapped secr
   const ms = azurePipelines(new Config(os.tmpdir(), { ...cfg.project, engine: 'sqlserver' }, cfg.environments), { ...o, model: 'check' })
   assert.ok(ms.includes('mcr.microsoft.com/mssql/server') && ms.includes('docker exec scratch /opt/mssql-tools18/bin/sqlcmd') && ms.includes('liftoff check --model --scratch ci_scratch'), ms)
   assert.ok(!ms.includes('persistCredentials'), 'check mode writes nothing back')
+})
+
+const shop = (engine: string) =>
+  new Config(
+    fs.mkdtempSync(path.join(os.tmpdir(), 'lo-ci-')),
+    { name: 'shop', engine, migrations: 'db/migrations/', schemas: ['public'], history_table: 'h', filters: [], lock: 'advisory', placeholders: {} } as Config['project'],
+    new Map([
+      ['staging', env('test')],
+      ['prod-eu', env('prod')],
+    ]),
+  )
+const all = { stages: ['staging', 'prod-eu'], branch: 'main', checks: true, install: DEFAULT_INSTALL }
+
+test('GitLab CI: checks on merge requests, a stage per environment, production by hand', () => {
+  const cfg = shop('postgresql')
+  const y = workflow(cfg, { ...all, platform: 'gitlab' })
+  assert.equal(y, gitlabCi(cfg, all))
+  assert.equal(write(cfg, y, false, 'gitlab'), path.join(cfg.root, '.gitlab-ci.yml'))
+  assert.ok(y.includes("stages: ['checks', 'staging', 'prod-eu']"), y)
+  assert.ok(y.includes('liftoff renumber --check --after "origin/$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"') && y.includes("GIT_DEPTH: '0'"), y)
+  const [, staging, prod] = y.split(/\nmigrate_[a-z_]+:\n/)
+  assert.ok(prod.includes('when: manual') && prod.includes('allow_failure: false') && !staging.includes('when: manual'), 'production waits for a person')
+  assert.ok(staging.includes('resource_group: liftoff') && staging.includes("name: 'staging'") && staging.includes("liftoff --environment ''staging'' check --drift"), staging)
+  assert.ok(!y.includes('postgres://') && !y.includes('\t') && !y.includes('ci_scratch'), y)
+  const gen = gitlabCi(cfg, { ...all, model: 'generate' })
+  assert.ok(gen.includes('alias: scratch') && gen.includes('LIFTOFF_PUSH_TOKEN') && gen.indexOf('liftoff renumber --after') < gen.indexOf('git commit'), gen)
+  assert.ok(gitlabCi(shop('sqlserver'), { ...all, model: 'check' }).includes('CREATE DATABASE scratch'))
+  assert.ok(!gitlabCi(shop('sqlite'), { ...all, model: 'check' }).includes('services:'))
+})
+
+test('Jenkins: a Jenkinsfile with the same checks and stages, credentials by name', () => {
+  const cfg = shop('postgresql')
+  const y = workflow(cfg, { ...all, platform: 'jenkins', undo: true })
+  assert.equal(fileFor('jenkins'), 'Jenkinsfile')
+  assert.equal(y, jenkinsfile(cfg, { ...all, undo: true }))
+  assert.ok(y.includes("LIFTOFF_ENV_PROD_EU_PASSWORD = credentials('LIFTOFF_ENV_PROD_EU_PASSWORD')"), y)
+  assert.ok(y.includes("branch 'main'") && y.includes('changeRequest()') && y.includes('beforeInput true'), y)
+  assert.equal(y.split('input {').length, 2, 'only production asks')
+  assert.ok(y.includes('docker rm -f') && y.includes('liftoff --environment ci_scratch check --undo --since "origin/$CHANGE_TARGET" --scratch ci_scratch'), y)
+  assert.equal(y.split('{').length, y.split('}').length)
+  assert.throws(() => jenkinsfile(cfg, { ...all, model: 'generate' }), /Jenkins/)
+})
+
+test('pull requests can test the undo scripts, with or without a schema model', () => {
+  for (const platform of ['github', 'azure', 'gitlab', 'jenkins'] as const) {
+    for (const model of ['off', 'check'] as const) {
+      const y = workflow(shop('mysql'), { ...all, platform, model, undo: true })
+      assert.match(y, /check --undo --since "origin\/[^"]+" --scratch ci_scratch/, platform)
+      assert.equal(y.includes('check --model'), model === 'check', platform)
+      assert.ok(!workflow(shop('mysql'), { ...all, platform, model }).includes('--undo'), platform)
+    }
+  }
 })

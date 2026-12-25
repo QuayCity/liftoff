@@ -239,6 +239,10 @@ export class OracleConn implements Conn {
     await this.batch(sql)
   }
 
+  async limit(seconds: number | undefined): Promise<void> {
+    this.c.callTimeout = (seconds ?? 0) * 1000
+  }
+
   async serverInfo(): Promise<ServerInfo> {
     const [[version, user]] = await this.query("SELECT (SELECT MAX(version_full) FROM product_component_version), USER FROM dual")
     // The schema is what LiftOff manages here: it stands for the database.

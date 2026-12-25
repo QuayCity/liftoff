@@ -9,17 +9,12 @@ import * as diff from '../src/core/diff.ts'
 import * as model from '../src/core/model.ts'
 import * as runner from '../src/core/runner.ts'
 import { SqlServerConn } from '../src/core/sqlserver.ts'
-import { project, sql } from './helpers.ts'
+import { project, sql, msDatabases } from './helpers.ts'
 
 const base = process.env.LIFTOFF_TEST_MSSQL
 
 test('the diff loop on SQL Server', { skip: !base && 'set LIFTOFF_TEST_MSSQL' }, async () => {
-  const master = await SqlServerConn.open('master', { url: `${base};databaseName=master`, role: 'prod', allow_clean: false, placeholders: {} })
-  for (const db of ['shop_dev', 'shop_test', 'shop_dev_scratch']) {
-    await master.batch(`IF DB_ID('${db}') IS NOT NULL BEGIN ALTER DATABASE [${db}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [${db}]; END`)
-  }
-  for (const db of ['shop_dev', 'shop_test']) await master.batch(`CREATE DATABASE [${db}]`)
-  await master.close()
+  await msDatabases(base!, ['shop_dev', 'shop_test', 'shop_dev_scratch'], ['shop_dev', 'shop_test'])
   const p = project('sqlserver', [
     ['dev', `${base};databaseName=shop_dev`, 'dev'],
     ['test', `${base};databaseName=shop_test`, 'test'],

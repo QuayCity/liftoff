@@ -233,3 +233,20 @@ test('own-transaction: COMMIT and ROLLBACK in a script LiftOff runs in a transac
   assert.deepEqual(found('CREATE TRIGGER tr AFTER INSERT ON t BEGIN UPDATE t SET a = CASE WHEN a = 1 THEN 2 END WHERE b = 1; END;\nCOMMIT;', 'sqlite'), ['own-transaction:2'])
   assert.deepEqual(found('CREATE INDEX CONCURRENTLY i ON t (a);\nBEGIN;\nCOMMIT;'), [], 'runs outside a transaction: it may have its own')
 })
+
+test('indexes and constraints that block a busy table', () => {
+  const found = (sql: string, engine: Engine = 'postgresql', rules: RulesConfig = NO_RULES) => run(sql, engine, rules).filter((f) => /index|constraint-scan/.test(f))
+  assert.deepEqual(found('CREATE INDEX i ON public.orders (a);\nCREATE UNIQUE INDEX IF NOT EXISTS i2 ON ONLY orders (b);'), ['blocking-index:1', 'blocking-index:2'])
+  assert.deepEqual(found('CREATE INDEX CONCURRENTLY i ON orders (a);\nDROP INDEX i;'), [])
+  // Nobody uses a table yet that the script itself makes.
+  assert.deepEqual(found('CREATE TABLE orders (id int PRIMARY KEY);\nCREATE INDEX i ON orders (a);\nALTER TABLE orders ADD CONSTRAINT f FOREIGN KEY (a) REFERENCES c;'), [])
+  assert.deepEqual(found('CREATE MATERIALIZED VIEW IF NOT EXISTS totals AS SELECT 1 AS a;\nCREATE INDEX i ON totals (a);'), [])
+  assert.deepEqual(
+    found('ALTER TABLE orders ADD CONSTRAINT f FOREIGN KEY (a) REFERENCES c (id),\n ADD CHECK (b > 0),\n ADD CONSTRAINT g CHECK (c > 0) NOT VALID,\n ADD CONSTRAINT u UNIQUE (d);\nALTER TABLE orders VALIDATE CONSTRAINT g;'),
+    ['constraint-scan:1', 'constraint-scan:2'],
+  )
+  // Not every SQL Server edition can build online: off until it is switched on.
+  const ms = 'CREATE NONCLUSTERED INDEX i ON dbo.orders (a)\nCREATE INDEX j ON dbo.orders (b) WITH (FILLFACTOR = 90, ONLINE = ON (WAIT_AT_LOW_PRIORITY (MAX_DURATION = 1, ABORT_AFTER_WAIT = SELF)))\nCREATE INDEX k ON dbo.orders (c) WITH (ONLINE = OFF)'
+  assert.deepEqual(found(ms, 'sqlserver'), [])
+  assert.deepEqual(found(ms, 'sqlserver', parseRules({ 'offline-index': 'warn' })), ['offline-index:1', 'offline-index:3'])
+})

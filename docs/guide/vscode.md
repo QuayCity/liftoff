@@ -40,7 +40,7 @@ An environment's menu (right-click, or the icons on hover):
 | **Run Pending Migrations** | `migrate`. On a database with tables and no scripts in the project, it offers **Adopt Existing Database…**; on one that differs from the baseline script, it lists the differences and offers to record anyway |
 | **Show the SQL That Would Run** | the dry-run script, in an editor |
 | **Validate** | checks the history against the files |
-| **Check for Drift** | compares the database with what its scripts build |
+| **Check for Drift** | compares the database with what its scripts build. When they differ: **Keep as Migration** or **Open Revert Script** |
 | **Test Connection** | connects and shows the server, user and database |
 | **Edit Environment** | opens the settings tab at that environment |
 

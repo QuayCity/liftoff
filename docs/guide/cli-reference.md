@@ -12,6 +12,7 @@ Every command and option, as `liftoff <command> --help` prints them. This page i
 | `--output-type <TYPE>` | `text` (default) or `json`: one JSON object on stdout, progress on stderr |
 | `--placeholder <NAME=VALUE>` | a value for `${NAME}` in the scripts, for this run; repeatable |
 | `--lock-timeout <SECONDS>` | give up (exit 16) when another run still holds the lock on the database after this many seconds; without it, wait |
+| `--statement-timeout <TIME>` | stop a script's statement that runs longer than this (`90s`, `10m`, `2h`); a script's own `-- liftoff:timeout` wins. Not on SQLite |
 | `-h, --help` | the command's help |
 | `-V, --version` | the program's version |
 
@@ -219,7 +220,7 @@ Options:
 
 ### check
 
-Pre-deploy checks: drift, what the pending scripts change, the dry-run script, and the rules on the pending scripts. With no flags, runs all four. Exits 13 when drift is found, 15 when a rule at error severity fires.
+Pre-deploy checks: drift, what the pending scripts change, the dry-run script, and the rules on the pending scripts. With no flags, runs all four. Exits 13 when drift is found, 15 when a rule at error severity fires, 18 when an undo script does not work (--undo).
 
 ```
 Usage: liftoff check [OPTIONS]
@@ -232,6 +233,10 @@ Options:
       --scratch <SCRATCH>            Scratch environment rebuilt for the comparison (default: the first with role "scratch")
       --report <FILE>                Also write a self-contained HTML report to this file
       --sarif <FILE>                 Also write the rule findings as SARIF to this file, for code scanning
+      --undo                         Try the undo scripts of the pending scripts on the scratch database: run each script, undo it, compare the schema with the one before, and run it again
+      --fix-scripts <FOLDER>         When there is drift, write two scripts to this folder: one that reverts it, and a migration that keeps it
+      --keep                         When there is drift, make it part of the scripts: write the migration that keeps it, and record it as applied on this environment
+      --since <REF>                  With --undo: the scripts that are not on this git branch or commit yet (e.g. origin/main), instead of the pending ones; for pull requests
       --model                        Instead: fail (exit 14) when the schema model has changes no migration script makes; for pull requests
 ```
 
@@ -415,12 +420,13 @@ Usage: liftoff ci [OPTIONS]
 
 Options:
       --stage <STAGE>                Environments to deploy to, in order (repeat the flag; required)
-      --platform <PLATFORM>          Where it runs: github (GitHub Actions) or azure (Azure Pipelines) [default: github]
+      --platform <PLATFORM>          Where it runs: github (GitHub Actions), azure (Azure Pipelines), gitlab (GitLab CI) or jenkins [default: github]
       --branch <BRANCH>              The branch whose pushes deploy [default: main]
       --no-checks                    Leave out validate and the drift check
       --model <MODEL>                Pull requests and the schema model: off, check (fail when a model change has no migration script) or generate (write it and commit it to the pull request) [default: off]
-      --install <INSTALL>            Command that installs liftoff on the runner [default: (cd "$(mktemp -d)" && curl -fsSLO https://github.com/QuayCity/liftoff/releases/download/v<this version>/liftoff-linux-x64 && curl -fsSLO https://github.com/QuayCity/liftoff/releases/download/v<this version>/SHA256SUMS && sha256sum --check --ignore-missing SHA256SUMS && sudo install -m 755 liftoff-linux-x64 /usr/local/bin/liftoff)]
-      --write                        Write .github/workflows/liftoff.yml or azure-pipelines.yml (otherwise print it)
+      --test-undo                    Pull requests also try the undo scripts they add (check --undo) on a throwaway database
+      --install <INSTALL>            Command that installs liftoff on the runner [default: (cd "$(mktemp -d)" && curl -fsSLO https://github.com/QuayCity/liftoff/releases/download/v<this version>/liftoff-linux-x64 && curl -fsSLO https://github.com/QuayCity/liftoff/releases/download/v<this version>/SHA256SUMS && sha256sum --check --ignore-missing SHA256SUMS && $(command -v sudo) install -m 755 liftoff-linux-x64 /usr/local/bin/liftoff)]
+      --write                        Write the file where the platform looks for it: .github/workflows/liftoff.yml, azure-pipelines.yml, .gitlab-ci.yml or Jenkinsfile (otherwise print it)
       --force                        Replace an existing workflow file
 ```
 

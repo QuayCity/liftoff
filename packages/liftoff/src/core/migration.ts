@@ -52,6 +52,12 @@ export type Script = {
   for?: string
   /** `-- liftoff:topic a, b`: what it belongs to (a ticket, a feature), for `migrate --topic` */
   topics?: string[]
+  /** `-- liftoff:require <query>`: the first value each returns must be true (or not 0) for the script to run */
+  require?: string[]
+  /** `-- liftoff:require-fail`: what happens when one does not hold */
+  requireFail?: 'stop' | 'skip'
+  /** `-- liftoff:timeout 10m`: seconds a statement of it may take */
+  timeout?: number
 }
 
 /** The line that marks a baseline script as a numbering restart (liftoff rebaseline --restart). */
@@ -94,7 +100,7 @@ export function scan(dir: string): Script[] {
     const bytes = fs.readFileSync(file)
     const sql = decode(bytes, f.name)
     const restart = parsed.kind === 'baseline' && new RegExp(`^${RESTART_MARK}\\b`, 'm').test(sql)
-    scripts.push({ kind: parsed.kind, version, description: parsed.description, fileName: f.name, path: file, checksum: checksum(bytes), sql, restart, ...marks(sql, f.name) })
+    scripts.push({ kind: parsed.kind, version, description: parsed.description, fileName: f.name, path: file, checksum: checksum(Buffer.from(sql)), sql, restart, ...marks(sql, f.name, parsed.kind) })
   }
   for (const kind of ['versioned', 'undo', 'baseline'] as const) {
     const same = scripts.filter((s) => s.kind === kind).sort((a, b) => compareVersions(a.version, b.version))
@@ -112,11 +118,13 @@ export function scan(dir: string): Script[] {
   )
 }
 
+/** UTF-8, or UTF-16 with its byte order mark (as SQL Server Management Studio saves). The mark is not part of the SQL. */
 function decode(bytes: Uint8Array, name: string): string {
+  const utf16 = bytes[0] === 0xff && bytes[1] === 0xfe ? 'utf-16le' : bytes[0] === 0xfe && bytes[1] === 0xff ? 'utf-16be' : undefined
   try {
-    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
+    return new TextDecoder(utf16 ?? 'utf-8', { fatal: true }).decode(bytes)
   } catch {
-    throw configError(`${name} is not valid UTF-8`)
+    throw configError(`${name} is not valid ${utf16 ? 'UTF-16' : 'UTF-8; save it as UTF-8 (an accent in an older encoding, such as Windows-1252, does this)'}`)
   }
 }
 
@@ -138,7 +146,7 @@ const FLYWAY_EVENTS: Record<string, Event> = {
 }
 
 /** A callback: SQL that runs at an event, never recorded in the history table. */
-export type Callback = { event: Event; fileName: string; path: string; sql: string; for?: string }
+export type Callback = { event: Event; fileName: string; path: string; sql: string; for?: string; timeout?: number }
 
 /** `after-migrate.sql` and `after-migrate__grants.sql` -> after-migrate; anything else: undefined. */
 export function callbackEvent(name: string): Event | undefined {
@@ -179,10 +187,19 @@ export function misnamedNote(dir: string): string | undefined {
   return `not run, as the name is not a migration's: ${files.join(', ')}. Names look like V0001__add_orders.sql (capital V, two underscores), R__view.sql, U0001__add_orders.sql or after-migrate.sql`
 }
 
-/** The `-- liftoff:for` and `-- liftoff:topic` lines of a script, checked. */
-function marks(sql: string, file: string): Pick<Script, 'for' | 'topics'> {
-  const out: Pick<Script, 'for' | 'topics'> = {}
-  const fors = [...sql.matchAll(/^[ \t]*--[ \t]*liftoff:for[ \t]+(.*?)[ \t]*\r?$/gm)].map((m) => m[1])
+/** `90`, `90s`, `10m` or `2h` in seconds; undefined when it is none of these. */
+export function parseSeconds(text: string): number | undefined {
+  const m = /^(\d+)([smh]?)$/.exec(text.trim())
+  return (m && Number(m[1]) * { '': 1, s: 1, m: 60, h: 3600 }[m[2]]!) || undefined
+}
+
+type Marks = Pick<Script, 'for' | 'topics' | 'require' | 'requireFail' | 'timeout'>
+
+/** The `-- liftoff:…` lines of a script (or, without `kind`, a callback), checked. */
+function marks(sql: string, file: string, kind?: Kind): Marks {
+  const out: Marks = {}
+  const lines = (mark: string) => [...sql.matchAll(new RegExp(`^[ \\t]*--[ \\t]*liftoff:${mark}[ \\t]+(.*?)[ \\t]*\\r?$`, 'gm'))].map((m) => m[1])
+  const fors = lines('for')
   if (fors.length > 1) throw configError(`${file}: one -- liftoff:for line per script (combine them with and / or)`)
   if (fors.length) {
     parseExpression(fors[0], `${file}: liftoff:for`)
@@ -191,6 +208,20 @@ function marks(sql: string, file: string): Pick<Script, 'for' | 'topics'> {
   const topics = [...sql.matchAll(/^[ \t]*--[ \t]*liftoff:topics?[ \t]+(.*?)[ \t]*\r?$/gm)].flatMap((m) => m[1].split(/[\s,]+/).filter(Boolean))
   for (const t of topics) if (!WORD.test(t) || OPERATORS.has(t.toLowerCase())) throw configError(`${file}: '${t}' cannot be a topic (letters, digits, - _ . and no and / or / not)`)
   if (topics.length) out.topics = [...new Set(topics)]
+  const require = lines('require').map((q) => q.replace(/[;\s]+$/, ''))
+  const [onFail] = lines('require-fail')
+  if (onFail !== undefined && onFail !== 'stop' && onFail !== 'skip') throw configError(`${file}: -- liftoff:require-fail is stop or skip, not '${onFail}'`)
+  if (onFail && !require.length) throw configError(`${file}: it has -- liftoff:require-fail but no -- liftoff:require`)
+  if (require.length) {
+    if (kind !== 'versioned' && kind !== 'repeatable') throw configError(`${file}: -- liftoff:require is for versioned and repeatable scripts`)
+    out.require = require
+    out.requireFail = onFail ?? 'stop'
+  }
+  const [timeout] = lines('timeout')
+  if (timeout !== undefined) {
+    out.timeout = parseSeconds(timeout)
+    if (!out.timeout) throw configError(`${file}: -- liftoff:timeout takes a time like 90s, 10m or 2h, not '${timeout}'`)
+  }
   return out
 }
 

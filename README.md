@@ -75,7 +75,9 @@ up. PostgreSQL, SQL Server, MySQL, Oracle and SQLite. Free and open source (MIT)
   saved snapshot, any database by URL. The rows of two databases too, fast on big tables, with the
   INSERT / UPDATE / DELETE script that makes them match. Tables without a key (heaps) are
   compared as whole rows, duplicates included.
-- **Pipelines.** `liftoff ci` writes a GitHub Actions workflow or an Azure Pipelines file: pull
+- **Reference data.** Name the tables whose rows belong to the schema, such as countries and status
+  codes: their rows are in git, in the generated migrations and in the drift check.
+- **Pipelines.** `liftoff ci` writes the file for GitHub Actions, Azure Pipelines, GitLab CI or Jenkins: pull
   requests get their migration script written (or required) and numbered after main; merges
   deploy through your environments.
 - **Three ways in.** The command line (every command also answers in JSON), a desktop app, and a
