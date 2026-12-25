@@ -5,6 +5,22 @@ workflow publishes that section as the release notes (the desktop app shows them
 What's new) and refuses a tag without one. Keep each list item on one line, and use only
 headings, list items and bold: the app shows nothing else.
 
+## 0.7.0
+
+### Changed
+- **Session settings no longer carry over from one script to the next.** What a script sets (a role, search_path, SET options, USE, foreign_key_checks, a pragma) is put back when it ends. Put settings every script needs in before-each-script.sql; LiftOff warns when before-migrate.sql has them.
+
+### New
+- **--lock-timeout SECONDS** stops waiting for another run on the same database, with exit code 16. Without it, LiftOff waits as before.
+- **LiftOff says who holds the lock** while it waits: the user, the machine and since when, where the database can tell.
+- **A warning when a connection to another computer is not encrypted**, on PostgreSQL and MySQL, also when you test a connection in the desktop app and VS Code. Set sslmode in the URL to require it, or to disable it.
+
+### Fixed
+- **Saving settings keeps the comments and layout of liftoff.toml and liftoff.user.toml**, and an interrupted save no longer leaves half a file.
+- **A run stops before its next script when it lost its lock** (SQLite, and PostgreSQL with lock = "table"), and warns when the lock cannot be renewed.
+- **A comment, a text or a column name such as vacuumed_at no longer makes a script run without a transaction**: only the statements themselves count.
+- **PostgreSQL scripts that run outside a transaction** are no longer split inside an escaped quote, a nested comment, a rule or a BEGIN ATOMIC body.
+
 ## 0.6.2
 
 ### Security
