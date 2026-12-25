@@ -5,6 +5,22 @@ workflow publishes that section as the release notes (the desktop app shows them
 What's new) and refuses a tag without one. Keep each list item on one line, and use only
 headings, list items and bold: the app shows nothing else.
 
+## 0.6.2
+
+### Security
+- **A saved password is only used for the server and database it was entered for.** When an environment's URL changes to another one, LiftOff asks for the password again. A password the keychain already holds is tied to the server it is first used for.
+- **A password written in a connection URL no longer ends up in liftoff.toml**: saving the environment takes it out of the URL and stores it like a typed one, in the keychain or liftoff.user.toml.
+- **Updated database drivers** for MySQL and SQL Server, with security fixes.
+
+### New
+- **A warning for SQL files that never run**: migrate, info, validate, the desktop app and VS Code name the files in the migrations folder that are neither a script nor a callback, such as V3_typo.sql.
+- **A new rule, own-transaction**, warns about COMMIT and ROLLBACK in a script that LiftOff already runs in a transaction.
+
+### Fixed
+- **A script with a COMMIT of its own that then fails is recorded as failed**, so repair applies. LiftOff said it was rolled back, while the part it had committed stayed.
+- **A script that fails with its own transaction still open** is now recorded as failed too, and you see the script's own error.
+- **undo works again where a script is left out by liftoff:for**: it refused with an out-of-order message.
+
 ## 0.6.1
 
 ### New
