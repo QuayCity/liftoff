@@ -5,6 +5,7 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { crc32 } from 'node:zlib'
 import { configError } from './errors.ts'
+import { mask, outsideRoutines, starts, tokenize } from './sql.ts'
 
 export type Kind = 'versioned' | 'repeatable' | 'undo' | 'baseline'
 
@@ -315,22 +316,31 @@ export function applyPlaceholders(sql: string, values: Map<string, string>, stri
   return out
 }
 
-/**
- * PostgreSQL statements that cannot run inside a transaction.
- * ponytail: a keyword scan, so a match in a comment or string counts too (the safe direction: the
- * script then runs without a transaction).
- */
+/** PostgreSQL statements that cannot run inside a transaction. */
 export function needsNoTransaction(sql: string): boolean {
-  const up = sql.toUpperCase()
-  return ['CONCURRENTLY', 'VACUUM', 'CREATE DATABASE', 'DROP DATABASE', 'ALTER SYSTEM', 'CREATE TABLESPACE', 'DROP TABLESPACE'].some((k) => up.includes(k))
+  const [t, s] = [tokenize(sql, 'postgresql'), [] as string[][]]
+  for (const x of t) {
+    if (x.up === ';' || !s.length) s.push([])
+    if (x.up !== ';') s.at(-1)!.push(x.up)
+  }
+  return s.some(([a, b, ...rest]) => {
+    const concurrently = b === 'CONCURRENTLY' || rest.includes('CONCURRENTLY')
+    if (a === 'VACUUM') return true
+    if (a === 'CREATE' || a === 'DROP') return b === 'DATABASE' || b === 'TABLESPACE' || ((b === 'INDEX' || rest[0] === 'INDEX') && concurrently)
+    if (a === 'ALTER') return b === 'SYSTEM' || (b === 'DATABASE' && rest.includes('TABLESPACE')) || (b === 'TABLE' && rest.includes('DETACH') && concurrently)
+    return a === 'REINDEX' && (concurrently || b === 'DATABASE' || b === 'SYSTEM' || b === 'SCHEMA')
+  })
 }
+
+const noComments = (sql: string) => sql.replace(/--[^\n]*|\/\*[\s\S]*?\*\//g, '')
 
 /**
  * MySQL commits DDL at once, so a script with DDL cannot be rolled back: it runs outside a
  * transaction (a failure is then recorded for repair). Data changes alone run in one.
  */
 export function mysqlNeedsNoTransaction(sql: string): boolean {
-  return /\b(CREATE|ALTER|DROP|RENAME|TRUNCATE|GRANT|REVOKE|LOCK\s+TABLES?)\b/i.test(sql.replace(/--[^\n]*|#[^\n]*|\/\*[\s\S]*?\*\//g, ''))
+  // PREPARE: the statement is in a string, so anything may run.
+  return starts(sql, 'mysql').some(([a, b]) => /^(CREATE|ALTER|DROP|RENAME|TRUNCATE|GRANT|REVOKE|PREPARE)$/.test(a) || (a === 'LOCK' && /^TABLES?$/.test(b)))
 }
 
 /**
@@ -338,7 +348,9 @@ export function mysqlNeedsNoTransaction(sql: string): boolean {
  * rolled back: it runs outside a transaction (a failure is then recorded for repair).
  */
 export function oracleNeedsNoTransaction(sql: string): boolean {
-  return /\b(CREATE|ALTER|DROP|RENAME|TRUNCATE|GRANT|REVOKE|COMMENT\s+ON|PURGE|FLASHBACK|ANALYZE|AUDIT|NOAUDIT)\b/i.test(sql.replace(/--[^\n]*|\/\*[\s\S]*?\*\//g, ''))
+  if (starts(sql, 'oracle').some(([a, b]) => /^(CREATE|ALTER|DROP|RENAME|TRUNCATE|GRANT|REVOKE|PURGE|FLASHBACK|ANALYZE|AUDIT|NOAUDIT)$/.test(a) || (a === 'COMMENT' && b === 'ON'))) return true
+  // EXECUTE IMMEDIATE, DBMS_UTILITY.EXEC_DDL_STATEMENT: the statement is in a string, so anything may run.
+  return tokenize(sql, 'oracle').some((t, i, all) => (t.up === 'EXECUTE' && all[i + 1]?.up === 'IMMEDIATE') || t.up === 'EXEC_DDL_STATEMENT' || t.up === 'DBMS_SQL')
 }
 
 /**
@@ -346,15 +358,24 @@ export function oracleNeedsNoTransaction(sql: string): boolean {
  * to rebuild a table, the journal mode), need a script that runs outside one.
  */
 export function sqliteNeedsNoTransaction(sql: string): boolean {
-  return /\bVACUUM\b|\bPRAGMA\s+(foreign_keys|journal_mode|legacy_alter_table)\b/i.test(sql.replace(/--[^\n]*|\/\*[\s\S]*?\*\//g, ''))
+  return starts(sql, 'sqlite').some(([a, b]) => a === 'VACUUM' || (a === 'PRAGMA' && /^(FOREIGN_KEYS|JOURNAL_MODE|LEGACY_ALTER_TABLE)$/.test(b)))
 }
 
 /** SQL Server statements that cannot run inside a transaction. */
 export function tsqlNeedsNoTransaction(sql: string): boolean {
-  const up = sql.toUpperCase()
-  return ['CREATE DATABASE', 'ALTER DATABASE', 'DROP DATABASE', 'BACKUP ', 'RESTORE ', 'RECONFIGURE', 'CREATE FULLTEXT', 'ALTER FULLTEXT', 'DROP FULLTEXT'].some((k) =>
-    up.includes(k),
-  )
+  // T-SQL needs no `;`, so a statement can start anywhere.
+  const t = outsideRoutines(sql, 'sqlserver')
+  const MEDIA = /^(DATABASE|LOG|CERTIFICATE|SERVICE|MASTER|SYMMETRIC|FILELISTONLY|HEADERONLY|LABELONLY|VERIFYONLY|REWINDONLY)$/
+  const found = t.some(({ up }, i) => {
+    const next = t[i + 1]?.up ?? ''
+    if (/^(GRANT|DENY|REVOKE|,)$/.test(t[i - 1]?.up ?? '')) return false // a permission of that name
+    if (/^(CREATE|ALTER|DROP)$/.test(up)) return next === 'DATABASE' || next === 'FULLTEXT'
+    return up === 'RECONFIGURE' || (/^(BACKUP|RESTORE)$/.test(up) && MEDIA.test(next))
+  })
+  if (found) return true
+  // EXEC('…') and sp_executesql: the statement is in a string.
+  const dynamic = t.some(({ up }, i) => (/^EXEC(UTE)?$/.test(up) && t[i + 1]?.up === '(') || up === 'SP_EXECUTESQL')
+  return dynamic && /\b((CREATE|ALTER|DROP)\s+(DATABASE|FULLTEXT)|BACKUP|RESTORE|RECONFIGURE)\b/i.test(noComments(sql))
 }
 
 /**
@@ -396,42 +417,29 @@ export function splitBatches(sql: string): { sql: string; times: number }[] {
 }
 
 /**
- * Splits a PostgreSQL script into statements on `;`, respecting quotes, dollar quotes and
- * comments. Only needed for scripts that run outside a transaction (each statement is then its
- * own implicit one).
+ * Splits a PostgreSQL script into statements on `;`, respecting quotes, dollar quotes, comments,
+ * parentheses and BEGIN ATOMIC … END bodies. Only needed for scripts that run outside a transaction
+ * (each statement is then its own implicit one).
  */
 export function splitStatements(sql: string): string[] {
+  const { text } = mask(sql, 'postgresql')
   const out: string[] = []
-  const push = (s: string) => {
-    if (s.split('\n').some((l) => l.trim() && !l.trim().startsWith('--'))) out.push(s.trim())
-  }
   let start = 0
-  for (let i = 0; i < sql.length; i++) {
-    const c = sql[i]
-    if (c === "'" || c === '"') {
-      i++
-      while (i < sql.length && sql[i] !== c) i++
-    } else if (c === '-' && sql[i + 1] === '-') {
-      while (i < sql.length && sql[i] !== '\n') i++
-    } else if (c === '/' && sql[i + 1] === '*') {
-      i += 2
-      while (i + 1 < sql.length && !(sql[i] === '*' && sql[i + 1] === '/')) i++
-      i++
-    } else if (c === '$') {
-      // $tag$ ... $tag$ (the tag may be empty)
-      const end = sql.indexOf('$', i + 1)
-      if (end > 0) {
-        const tag = sql.slice(i, end + 1)
-        if (/^\$[\p{L}\p{N}_]*\$$/u.test(tag)) {
-          const close = sql.indexOf(tag, i + tag.length)
-          if (close >= 0) i = close + tag.length - 1
-        }
-      }
-    } else if (c === ';') {
-      push(sql.slice(start, i))
-      start = i + 1
-    }
+  let parens = 0
+  let body = 0
+  const push = (end: number) => {
+    if (text.slice(start, end).trim()) out.push(sql.slice(start, end).trim())
+    start = end + 1
   }
-  push(sql.slice(Math.min(start, sql.length)))
+  for (const m of text.matchAll(/[;()]|\bBEGIN\s+ATOMIC\b|\bCASE\b|\bEND\b/gi)) {
+    const w = m[0].toUpperCase()
+    if (w === '(') parens++
+    else if (w === ')') parens = Math.max(0, parens - 1)
+    else if (w === ';') {
+      if (!parens && !body) push(m.index)
+    } else if (w.startsWith('BEGIN')) body = 1
+    else if (body) body += w === 'CASE' ? 1 : -1
+  }
+  push(sql.length)
   return out
 }

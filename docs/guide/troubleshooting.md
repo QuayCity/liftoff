@@ -17,6 +17,7 @@ exit code in a form a script can read.
 | 13 | drift found |
 | 14 | the schema model has changes no migration makes |
 | 15 | a rule at error severity fired on a script: fix the script, or allow the finding with a reason (see [Rules](rules.md#allowing-a-finding)) |
+| 16 | another run holds the lock on the database, and `--lock-timeout` ran out; or it took the lock over during this run |
 
 ## Project and settings
 
@@ -112,6 +113,23 @@ was rolled back, so nothing is recorded: fix the script and run `migrate` again.
 outside a transaction (on PostgreSQL one with `CONCURRENTLY` and the like; on MySQL and Oracle any
 script with DDL), or that has a `COMMIT` of its own, is recorded as failed instead: undo what it did, fix it, then run
 `liftoff -e <env> repair` before `migrate`. See [Transactions](scripts.md#transactions).
+
+**`gave up after waiting 60 s: another run holds the lock on this database`** (exit 16)
+Another `migrate`, `undo` or `repair` is busy on the same database, and `--lock-timeout` limits the
+wait. The message names who holds it where the database can tell. Try again when that run is done; on
+PostgreSQL, SQL Server and MySQL, ending its session gives the lock back.
+
+**`stopped before V0005__a.sql: the lock on this database ran out, and another run may have started`** (exit 16)
+On SQLite, and on PostgreSQL with `lock = "table"`, the lock lasts 2 minutes and is renewed during the
+run. That failed (a computer that slept, a network that dropped), so the run stopped between two
+scripts. The scripts before it are done; run `migrate` again.
+
+**`before-migrate.sql changes session settings, which hold for that file only`** (a warning)
+Move them to `before-each-script.sql`: see [Session settings](scripts.md#session-settings).
+
+**`The connection to db.example.com is not encrypted: the server offers no TLS`** (a warning)
+Without `sslmode` in the URL, LiftOff encrypts when the server can, and connects anyway when it cannot.
+Add `sslmode=require` to refuse that, or `sslmode=disable` when it is meant to be so.
 
 **`… has compile errors: line 3, column 5: PLS-00201 …`** (Oracle, exit 11)
 A procedure, function, package or trigger in the script does not compile. Oracle created it

@@ -12,7 +12,11 @@ import {
   checksum,
   compareVersions,
   misnamed,
+  mysqlNeedsNoTransaction,
   needsNoTransaction,
+  oracleNeedsNoTransaction,
+  sqliteNeedsNoTransaction,
+  tsqlNeedsNoTransaction,
   nextVersion,
   versionNote,
   parseName,
@@ -173,4 +177,43 @@ test('SQL files whose name is neither a script nor a callback are listed', () =>
   for (const f of ['V1__ok.sql', 'R__view.sql', 'after-migrate__a.sql', 'beforeMigrate.sql', 'V3_typo.sql', 'v4__lower.sql', 'notes.md', 'sub/helper.sql']) fs.writeFileSync(path.join(dir, f), 'select 1;')
   assert.deepEqual(misnamed(dir), ['V3_typo.sql', 'sub/helper.sql', 'v4__lower.sql'])
   assert.deepEqual(misnamed(path.join(dir, 'nowhere')), [])
+})
+
+test('only statements that cannot run in a transaction make a script run outside one', () => {
+  const outside = (f: (sql: string) => boolean, yes: string[], no: string[]) => {
+    for (const sql of yes) assert.equal(f(sql), true, sql)
+    for (const sql of no) assert.equal(f(sql), false, sql)
+  }
+  outside(
+    needsNoTransaction,
+    ['create unique index concurrently i on t (a);', 'select 1; VACUUM t;', 'drop index concurrently i;', 'reindex table concurrently t;', 'alter table p detach partition p1 concurrently;', 'create database x;', 'alter system set a = 1;', 'alter database x set tablespace y;'],
+    ['-- vacuum later\ncreate table t (id int);', 'alter table t add column vacuumed_at date;', "insert into t values ('create database x; vacuum');", 'create table t (vacuum int);', 'refresh materialized view concurrently m;', "create function f() returns void as $$ begin raise 'vacuum;'; end $$ language plpgsql;"],
+  )
+  outside(
+    tsqlNeedsNoTransaction,
+    ['ALTER DATABASE CURRENT SET RECOVERY SIMPLE', 'SELECT 1\nBACKUP DATABASE x TO DISK = N\'x\'', 'RESTORE LOG x', 'EXEC sp_configure a, 1; RECONFIGURE', 'CREATE FULLTEXT CATALOG c', "EXEC('ALTER DATABASE x SET ONLINE')", "EXEC sp_executesql N'BACKUP DATABASE x TO y'"],
+    ["PRINT 'backup done'", '-- restore the old rows\nUPDATE t SET a = 1 WHERE b = 2', 'GRANT CREATE DATABASE TO app', 'ALTER TABLE t ADD [backup ] int', 'CREATE PROCEDURE p AS\nBACKUP DATABASE x TO y'],
+  )
+  outside(
+    mysqlNeedsNoTransaction,
+    ['create table t (id int);', 'insert into t values (1);\ntruncate t;', 'DELIMITER //\nCREATE PROCEDURE p() BEGIN END//', 'lock tables t write;', "prepare s from 'drop table t';"],
+    ["insert into t values ('drop table x');", 'update t set `create` = 1 where a = 2;', "select 1 where note like '%alter%'; -- drop it"],
+  )
+  outside(
+    oracleNeedsNoTransaction,
+    ['create table t (id number);', "begin execute immediate 'create table x (id number)'; end;\n/", 'comment on table t is \'x\';'],
+    ["insert into t values ('truncate');", 'update t set audit_note = 1; -- drop'],
+  )
+  outside(sqliteNeedsNoTransaction, ['vacuum;', 'PRAGMA foreign_keys = off;'], ["insert into t values ('vacuum');", 'create table vacuum_log (id integer);', 'pragma user_version = 3;'])
+})
+
+test('statements stay whole: escaped quotes, nested comments, BEGIN ATOMIC bodies, rules', () => {
+  const whole = [
+    "insert into t values (E'it\\'s; ok')",
+    'select 1 /* a /* b */ ; c */ + 1',
+    'create function f(a int) returns int language sql begin atomic select case when a = 1 then 2 end; select 3; end',
+    'create rule r as on insert to t do also (insert into a values (1); insert into b values (1))',
+    'do $x$ begin perform 1; end $x$',
+  ]
+  assert.deepEqual(splitStatements(whole.join(';\n') + ';\n-- the end\n'), whole)
 })

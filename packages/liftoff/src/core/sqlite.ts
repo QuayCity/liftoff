@@ -8,9 +8,9 @@ import { createHash } from 'node:crypto'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import type { DatabaseSync, StatementSync } from 'node:sqlite'
-import type { Environment, LockMode } from './config.ts'
-import { DbError, connectError } from './errors.ts'
-import { activityRow, holderName, ownTables, sleep, type Activity, type Conn, type Held, type HistoryRow, type NewActivity, type NewRow, type ServerInfo } from './db.ts'
+import type { Environment } from './config.ts'
+import { DbError, connectError, lockLostError } from './errors.ts'
+import { acquire, activityRow, holderName, holderText, keepRenewing, ownTables, type Activity, type Conn, type Held, type HistoryRow, type LockOptions, type NewActivity, type NewRow, type ServerInfo } from './db.ts'
 
 /** `"name"`, with `"` doubled. */
 export const quote = (s: string) => `"${s.replaceAll('"', '""')}"`
@@ -61,6 +61,8 @@ export class SqliteConn implements Conn {
   readonly engine = 'SQLite' as const
   readonly db: DatabaseSync
   readonly file: string
+  /** the connection's pragmas as they were at `lock` */
+  private settings: [string, unknown][] = []
 
   private constructor(db: DatabaseSync, file: string) {
     this.db = db
@@ -128,42 +130,53 @@ export class SqliteConn implements Conn {
    * after 2 minutes, so a crashed run never blocks the next one for long. Polls, like the other
    * engines. The `lock` setting does not apply here.
    */
-  async lock(_schema: string, table: string, _mode: LockMode, onWait: () => void, reopen?: () => Promise<Conn>): Promise<Held> {
+  async lock(_schema: string, table: string, o: LockOptions): Promise<Held> {
     const t = quote(`${table}_lock`)
     const holder = holderName()
     const LEASE_SECS = 120
     await this.batch(`CREATE TABLE IF NOT EXISTS ${t} (id INTEGER PRIMARY KEY CHECK (id = 1), holder TEXT NOT NULL, expires_at INTEGER NOT NULL)`)
-    let waited = false
-    for (;;) {
-      const now = Math.floor(Date.now() / 1000)
-      const got = await this.query(
-        `INSERT INTO ${t} (id, holder, expires_at) VALUES (1, ?, ?)
-         ON CONFLICT (id) DO UPDATE SET holder = excluded.holder, expires_at = excluded.expires_at WHERE ${t}.expires_at < ?
-         RETURNING holder`,
-        [holder, now + LEASE_SECS, now],
-      )
-      if (got.length) break
-      if (!waited) {
-        onWait()
-        waited = true
-      }
-      await sleep(500)
-    }
+    const now = () => Math.floor(Date.now() / 1000)
+    await acquire(
+      async () =>
+        (
+          await this.query(
+            `INSERT INTO ${t} (id, holder, expires_at) VALUES (1, ?, ?)
+             ON CONFLICT (id) DO UPDATE SET holder = excluded.holder, expires_at = excluded.expires_at WHERE ${t}.expires_at < ?
+             RETURNING holder`,
+            [holder, now() + LEASE_SECS, now()],
+          )
+        ).length > 0,
+      async () => holderText((await this.query(`SELECT holder FROM ${t}`))[0]?.[0]),
+      o,
+    )
+    this.settings = await this.pragmas()
+    const renew = async (c: SqliteConn) => (await c.query(`UPDATE ${t} SET expires_at = ? WHERE holder = ? RETURNING id`, [now() + LEASE_SECS, holder])).length > 0
     // Long scripts keep this connection busy, so the lease is renewed on a second one.
-    let stop = false
-    const renewer = reopen?.().then((c) => c as SqliteConn).catch(() => undefined)
-    const timer = setInterval(async () => {
-      const r = await renewer
-      if (!stop && r) await r.query(`UPDATE ${t} SET expires_at = ? WHERE holder = ?`, [Math.floor(Date.now() / 1000) + LEASE_SECS, holder]).catch(() => {})
-    }, 30_000)
+    const renewer = o.reopen?.()
+    renewer?.catch(() => {}) // said when it is first needed
+    const stop = keepRenewing(async () => !renewer || renew((await renewer) as SqliteConn), o.onTrouble)
     return {
+      check: async () => {
+        if (!(await renew(this))) throw lockLostError()
+      },
       release: async () => {
-        stop = true
-        clearInterval(timer)
-        await (await renewer)?.close()
+        stop()
+        await (await renewer?.catch(() => undefined))?.close()
         await this.query(`DELETE FROM ${t} WHERE holder = ?`, [holder]).catch(() => {})
       },
     }
+  }
+
+  private async pragmas(): Promise<[string, unknown][]> {
+    const names = ['foreign_keys', 'busy_timeout', 'query_only', 'legacy_alter_table', 'ignore_check_constraints', 'recursive_triggers', 'synchronous', 'cache_size', 'temp_store', 'trusted_schema', 'writable_schema', 'locking_mode', 'reverse_unordered_selects']
+    const out: [string, unknown][] = []
+    for (const n of names) out.push([n, (await this.query(`PRAGMA ${n}`))[0]?.[0]])
+    return out
+  }
+
+  async resetSession(): Promise<void> {
+    const now = new Map(await this.pragmas())
+    for (const [name, was] of this.settings) if (was !== undefined && now.get(name) !== was) await this.batch(`PRAGMA ${name} = ${was}`)
   }
 
   async tableExists(table: string): Promise<boolean> {

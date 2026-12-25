@@ -449,8 +449,11 @@ async function checkDrift(lo: Liftoff, item?: EnvironmentItem): Promise<CheckRep
 async function testConnection(lo: Liftoff, item?: EnvironmentItem): Promise<void> {
   const env = await pickEnvironment(lo, item)
   if (!env) return
-  const info = await withProgress(lo, `Connecting to ${env.name}`, () => lo.run<{ database: string; user: string; version: string }>(['test-connection'], env.name))
-  if (info) vscode.window.showInformationMessage(`Connected to ${env.name}: ${info.database} as ${info.user} (${env.engine} ${info.version})`)
+  const info = await withProgress(lo, `Connecting to ${env.name}`, () => lo.run<{ database: string; user: string; version: string; warning?: string }>(['test-connection'], env.name))
+  if (!info) return
+  const text = `Connected to ${env.name}: ${info.database} as ${info.user} (${env.engine} ${info.version})`
+  if (info.warning) vscode.window.showWarningMessage(`${text}. ${info.warning}`)
+  else vscode.window.showInformationMessage(text)
 }
 
 /* ---------- activation ---------- */

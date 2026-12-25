@@ -284,3 +284,15 @@ test('environment order: by order, then dev, test, prod, scratch last; new ones 
   fs.appendFileSync(path.join(dir, PROJECT_FILE), '\n[environments.bad]\nurl = "postgres://h/b"\norder = 1.5\n')
   assert.throws(() => Config.load(dir), /environments\.bad\.order must be a whole number/)
 })
+
+test('saving keeps the comments in both files, and leaves no temporary file behind', () => {
+  const dir = tmp()
+  init(dir, 'shop', 'postgresql')
+  fs.appendFileSync(path.join(dir, PROJECT_FILE), '\n# the shared test database\n[environments.test]\nurl = "postgres://db/test" # read only\nrole = "test"\n')
+  fs.writeFileSync(path.join(dir, USER_FILE), '# mine\n[environments.mine]\nurl = "postgres://localhost/mine"\nrole = "dev"\n')
+  const env = (name: string, url: string, shared: boolean) => ({ name, url, role: 'test' as const, allow_clean: true, shared })
+  saveSettings(dir, { environments: [env('test', 'postgres://db/test', true), env('mine', 'postgres://localhost/mine2', false)] }, false)
+  assert.match(fs.readFileSync(path.join(dir, PROJECT_FILE), 'utf8'), /# the shared test database\n\[environments\.test\]\nurl = "postgres:\/\/db\/test" # read only\n/)
+  assert.match(fs.readFileSync(path.join(dir, USER_FILE), 'utf8'), /^# mine\n[^]*mine2/)
+  assert.deepEqual(fs.readdirSync(dir).filter((f) => f.includes('tmp')), [])
+})

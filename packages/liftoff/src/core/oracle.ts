@@ -6,9 +6,9 @@
 // `repair`). The driver runs in thin mode: no Oracle client to install.
 
 import oracledb from 'oracledb'
-import type { Environment, LockMode } from './config.ts'
+import type { Environment } from './config.ts'
 import { DbError, connectError } from './errors.ts'
-import { activityRow, ownTables, sleep, type Activity, type Conn, type Held, type HistoryRow, type NewActivity, type NewRow, type ServerInfo } from './db.ts'
+import { acquire, activityRow, ownTables, type Activity, type Conn, type Held, type HistoryRow, type LockOptions, type NewActivity, type NewRow, type ServerInfo } from './db.ts'
 
 // Long texts (view and routine sources, DBMS_METADATA) come back as strings.
 oracledb.fetchAsString = [oracledb.CLOB]
@@ -163,6 +163,8 @@ export class OracleConn implements Conn {
   private readonly c: oracledb.Connection
   /** the schema LiftOff manages: the signed-in user's */
   readonly schema: string
+  /** the session's language settings as they were at `lock` */
+  private settings: Map<string, string> | undefined
   /**
    * Inside a transaction the runner started (SET TRANSACTION, until COMMIT or ROLLBACK). Outside
    * one, every statement commits, as on the other engines: a history row is never left pending.
@@ -248,7 +250,8 @@ export class OracleConn implements Conn {
    * connection ends, so a crashed run never blocks the next one. Polls (FOR UPDATE NOWAIT), like
    * the other engines. The `lock` setting does not apply here.
    */
-  async lock(_schema: string, table: string, _mode: LockMode, onWait: () => void, reopen?: () => Promise<Conn>): Promise<Held> {
+  async lock(_schema: string, table: string, o: LockOptions): Promise<Held> {
+    const { reopen } = o
     const t = quote(`${table}_lock`)
     if (!(await this.tableExists(`${table}_lock`))) {
       await this.batch(`CREATE TABLE ${t} (id NUMBER(1) PRIMARY KEY)`).catch((e: DbError) => {
@@ -263,28 +266,46 @@ export class OracleConn implements Conn {
     const holder = (await reopen()) as OracleConn
     // The row lock lasts as long as this transaction: it is never committed.
     await holder.batch('SET TRANSACTION READ WRITE')
-    let waited = false
-    for (;;) {
-      const got = await holder.query(`SELECT id FROM ${t} WHERE id = 1 FOR UPDATE NOWAIT`).then(
-        () => true,
-        (e: DbError) => {
-          if (e.dbCode === '54') return false
-          throw e
-        },
+    try {
+      await acquire(
+        () =>
+          holder.query(`SELECT id FROM ${t} WHERE id = 1 FOR UPDATE NOWAIT`).then(
+            () => true,
+            (e: DbError) => {
+              if (e.dbCode === '54') return false
+              throw e
+            },
+          ),
+        async () => undefined, // who holds a row is in v$ views, which ordinary users cannot read
+        o,
       )
-      if (got) break
-      if (!waited) {
-        onWait()
-        waited = true
-      }
-      await sleep(500)
+    } catch (e) {
+      await holder.close()
+      throw e
     }
+    this.settings = await this.sessionSettings()
     return {
       release: async () => {
         this.lockTable = undefined
         await holder.batch('ROLLBACK').catch(() => {})
         await holder.close()
       },
+    }
+  }
+
+  /** Language and territory first: setting one also sets others. */
+  private async sessionSettings(): Promise<Map<string, string>> {
+    const rows = await this.query("SELECT parameter, value FROM nls_session_parameters ORDER BY CASE parameter WHEN 'NLS_LANGUAGE' THEN 1 WHEN 'NLS_TERRITORY' THEN 2 ELSE 3 END, parameter")
+    return new Map(rows.map((r) => [String(r[0]), String(r[1])]))
+  }
+
+  /** The current schema and the language settings; other ALTER SESSION parameters cannot be read back by an ordinary user. */
+  async resetSession(): Promise<void> {
+    await this.batch(`ALTER SESSION SET CURRENT_SCHEMA = ${quote(this.schema)}`)
+    if (!this.settings) return
+    for (const [name, was] of this.settings) {
+      const now = (await this.sessionSettings()).get(name)
+      if (now !== was) await this.batch(`ALTER SESSION SET ${name} = ${lit(was)}`)
     }
   }
 

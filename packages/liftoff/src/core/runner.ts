@@ -6,11 +6,11 @@
 import { randomUUID } from 'node:crypto'
 import * as os from 'node:os'
 import type { Config, Environment } from './config.ts'
-import { BaselineDiffersError, configError, DbError, MigrationError, notBaselinedError, validateError } from './errors.ts'
-import { activityTable, dialect, open, type Conn, type EngineName, type Held, type HistoryRow } from './db.ts'
+import { BaselineDiffersError, configError, DbError, LiftoffError, MigrationError, notBaselinedError, validateError } from './errors.ts'
+import { activityTable, dialect, open, type Conn, type EngineName, type Held, type HistoryRow, type LockOptions } from './db.ts'
 import { run as git } from './git.ts'
-import { applyPlaceholders, compareVersions, holds, isFor, parseExpression, misnamedNote, parseVersion, scan, scanCallbacks, versionNote, type Callback, type Event, type Kind, type Script, type Version } from './migration.ts'
-import { ownTransaction } from './rules.ts'
+import { applyPlaceholders, compareVersions, holds, isFor, misnamedNote, parseExpression, parseVersion, scan, scanCallbacks, versionNote, type Callback, type Event, type Kind, type Script, type Version } from './migration.ts'
+import { ownTransaction, starts } from './sql.ts'
 
 export type State =
   | 'pending'
@@ -179,9 +179,10 @@ function targetOf(cfg: Config, name: string, env: Environment, as?: string): Tar
 }
 
 /** Opens the environment, runs `work`, closes the connection. */
-async function withEnv<T>(cfg: Config, envName: string | undefined, work: (c: Conn, name: string, env: Environment) => Promise<T>): Promise<T> {
+async function withEnv<T>(cfg: Config, envName: string | undefined, log: Log, work: (c: Conn, name: string, env: Environment) => Promise<T>): Promise<T> {
   const [name, env] = cfg.pick(envName)
   const c = await open(name, env)
+  if (c.notice) log('warn', c.notice)
   try {
     return await work(c, name, env)
   } finally {
@@ -193,7 +194,7 @@ export async function info(cfg: Config, envName: string | undefined, log: Log = 
   const scripts = scan(cfg.migrationsDir())
   const misnamed = misnamedNote(cfg.migrationsDir())
   if (misnamed) log('warn', misnamed)
-  return withEnv(cfg, envName, async (c, name, env) => compute(scripts, await c.readHistory(cfg.historySchema(), cfg.project.history_table), targetOf(cfg, name, env)))
+  return withEnv(cfg, envName, log, async (c, name, env) => compute(scripts, await c.readHistory(cfg.historySchema(), cfg.project.history_table), targetOf(cfg, name, env)))
 }
 
 export type Applied = { script: string; version: string | null; execution_time_ms: number; transactional: boolean }
@@ -252,7 +253,13 @@ export type MigrateOptions = {
   as?: string
 }
 
-const waiting = (log: Log) => () => log('info', 'Another run holds the lock on this database; waiting')
+export const lockOptions = (cfg: Config, name: string, env: Environment, log: Log): LockOptions => ({
+  mode: cfg.project.lock,
+  timeout: cfg.lockTimeout,
+  onWait: (who) => log('info', `Another run holds the lock on this database${who ? ` (${who})` : ''}; waiting${cfg.lockTimeout === undefined ? '' : ` at most ${cfg.lockTimeout} s`}`),
+  onTrouble: (m) => log('warn', m),
+  reopen: () => open(name, env),
+})
 
 /** What a run writes to the activity table. `scripts` is read when the run ends. */
 type Audit = { id: string; operation: string; scripts: () => string[]; detail: string | null; options: string | null }
@@ -357,7 +364,7 @@ export async function migrate(cfg: Config, envName: string | undefined, opts: Mi
   if (misnamed) log('warn', misnamed)
   // Placeholder values are checked before anything runs (an unset variable fails here).
   if (cfg.usesPlaceholders()) cfg.placeholders(cfg.pick(envName)[0])
-  return withEnv(cfg, envName, async (c, name, env) => {
+  return withEnv(cfg, envName, log, async (c, name, env) => {
     const s = await c.serverInfo()
     log('info', `Connected to ${name} (${s.database} as ${s.user}, ${c.engine} ${s.version})`)
     const [schema, table] = [cfg.historySchema(), cfg.project.history_table]
@@ -368,7 +375,7 @@ export async function migrate(cfg: Config, envName: string | undefined, opts: Mi
       result.execution_time_ms = Date.now() - started
       return result
     }
-    const held = await c.lock(schema, table, cfg.project.lock, waiting(log), () => open(name, env))
+    const held = await c.lock(schema, table, lockOptions(cfg, name, env, log))
     const result: MigrateResult = { environment: name, applied: [], execution_time_ms: 0, dry_run_sql: null }
     const a = { ...audit('migrate', optionsText(opts)), scripts: () => result.applied.map((x) => x.script) }
     const run = (event: Event) => runCallbacks(c, cfg, name, on(event), log)
@@ -376,7 +383,7 @@ export async function migrate(cfg: Config, envName: string | undefined, opts: Mi
       await audited(c, cfg, log, a, async () => {
         await run('before-migrate')
         try {
-          await migrateLocked(c, cfg, name, as, scripts, run, opts, target, log, result)
+          await migrateLocked(c, held, cfg, name, as, scripts, run, opts, target, log, result)
         } catch (e) {
           // The run's own error is what the caller sees; a failing error callback only warns.
           await run('after-migrate-error').catch((x) => log('warn', failure(x)))
@@ -520,18 +527,31 @@ function sqlFor(cfg: Config, env: string, s: Pick<Script, 'sql' | 'fileName'>): 
   return applyPlaceholders(s.sql, cfg.placeholders(env), cfg.usesPlaceholders(), s.fileName)
 }
 
+/** These set up the session for the script that follows, so what they set stays until that has run. */
+const SETS_UP: Event[] = ['before-each-script', 'before-undo']
+
 /** Runs callbacks in order, each in a transaction of its own (unless its SQL cannot run in one); none goes in the history table. */
 async function runCallbacks(c: Conn, cfg: Config, name: string, callbacks: Callback[], log: Log): Promise<void> {
   for (const cb of callbacks) {
     log('info', `Running ${cb.fileName} (${cb.event})`)
     const sql = sqlFor(cfg, name, cb)
     const mode = modeOf(c.engine, sql)
+    if (cb.event === 'before-migrate' && setsSession(c.engine, sql)) {
+      log('warn', `${cb.fileName} changes session settings, which hold for that file only; put them in before-each-script.sql to have them in every script`)
+    }
     try {
-      await transact(c, mode, () => c.script(sql, mode.transactional))
+      await transact(c, mode, () => c.script(sql, mode.transactional), undefined, !SETS_UP.includes(cb.event))
     } catch (e) {
       throw new MigrationError(cb.fileName, failure(e))
     }
   }
+}
+
+/** Whether SQL has a statement that changes a setting of the session. */
+function setsSession(engine: EngineName, sql: string): boolean {
+  return starts(sql, dialect[engine].id).some(
+    ([a, b = '']) => (a === 'SET' && !/^(LOCAL|TRANSACTION|CONSTRAINTS|NOCOUNT|XACT_ABORT|@.*)$/.test(b)) || (a === 'ALTER' && b === 'SESSION') || (a === 'PRAGMA' && b !== 'USER_VERSION') || a === 'USE' || (/^EXEC(UTE)?$/.test(a) && b === 'AS'),
+  )
 }
 
 function dryRun(cfg: Config, engine: EngineName, name: string, as: Target, scripts: Script[], on: (e: Event) => Callback[], rows: HistoryRow[], opts: MigrateOptions, target: Version | undefined): MigrateResult {
@@ -582,6 +602,7 @@ function dryRun(cfg: Config, engine: EngineName, name: string, as: Target, scrip
 
 async function migrateLocked(
   c: Conn,
+  held: Held,
   cfg: Config,
   name: string,
   as: Target,
@@ -640,6 +661,9 @@ async function migrateLocked(
   let ddlNoted = false
   for (const i of todo) {
     const s = scripts.find((s) => s.fileName === i.script)!
+    await held.check?.().catch((e) => {
+      throw e instanceof LiftoffError ? new LiftoffError(e.code, e.exitCode, `stopped before ${s.fileName}: ${e.message}`) : e
+    })
     const mode = modeOf(c.engine, s.sql)
     const { transactional, own } = mode
     if (own) log('warn', `${s.fileName} has transaction statements of its own (COMMIT, ROLLBACK); if it fails, what it committed stays`)
@@ -702,18 +726,22 @@ async function runScript(c: Conn, s: Script, sql: string, mode: Mode, schema: st
  * Runs a script and then `after` (its history row) in one transaction, rolled back when either
  * fails. Outside a transaction, one the script itself left open is ended before anything else is
  * written on the connection: committed after a success, rolled back after a failure. The row would
- * otherwise be written inside it, and lost with it.
+ * otherwise be written inside it, and lost with it. With `reset`, what the script set on the session
+ * is put back, also before the history row: in the same transaction, so that it reaches the right
+ * server connection behind PgBouncer.
  */
-async function transact(c: Conn, mode: Mode, script: () => Promise<void>, after: () => Promise<void> = async () => {}): Promise<void> {
+async function transact(c: Conn, mode: Mode, script: () => Promise<void>, after: () => Promise<void> = async () => {}, reset = true): Promise<void> {
   if (mode.transactional) await c.batch(dialect[c.engine].begin)
   try {
     await script()
     if (!mode.transactional) await commit(c, true)
+    if (reset) await c.resetSession()
     await after()
     if (mode.transactional) await commit(c, mode.own)
   } catch (e) {
     // There may be nothing to roll back: on SQL Server XACT_ABORT did it already.
     await c.batch('ROLLBACK').catch(() => {})
+    await c.resetSession().catch(() => {})
     throw e
   }
 }
@@ -789,10 +817,10 @@ function callbacksFor(cfg: Config, c: Conn, name: string, env: Environment, log:
 
 async function withSession<T>(cfg: Config, envName: string | undefined, log: Log, operation: string, work: (s: Session) => Promise<T>): Promise<T> {
   const scripts = scan(cfg.migrationsDir())
-  return withEnv(cfg, envName, async (c, name, env) => {
+  return withEnv(cfg, envName, log, async (c, name, env) => {
     const [schema, table] = [cfg.historySchema(), cfg.project.history_table]
     const callbacks = callbacksFor(cfg, c, name, env, log)
-    const held: Held = await c.lock(schema, table, cfg.project.lock, waiting(log), () => open(name, env))
+    const held = await c.lock(schema, table, lockOptions(cfg, name, env, log))
     const a = audit(operation)
     try {
       return await audited(c, cfg, log, a, async () => {
@@ -858,9 +886,9 @@ export async function clean(cfg: Config, envName: string | undefined, log: Log =
   if (env.role !== 'scratch' && !env.allow_clean) {
     throw configError(`clean is turned off for '${name}'; set allow_clean = true for it in liftoff.toml if it really may be erased`)
   }
-  await withEnv(cfg, name, async (c) => {
+  await withEnv(cfg, name, log, async (c) => {
     const callbacks = callbacksFor(cfg, c, name, env, log)
-    const held = await c.lock(cfg.historySchema(), cfg.project.history_table, cfg.project.lock, waiting(log), () => open(name, env))
+    const held = await c.lock(cfg.historySchema(), cfg.project.history_table, lockOptions(cfg, name, env, log))
     try {
       // The activity table goes too; the clean is its first row again.
       await audited(c, cfg, log, { ...audit('clean'), detail: `erased ${cfg.project.schemas.join(', ')}` }, async () => {

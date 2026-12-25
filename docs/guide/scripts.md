@@ -81,14 +81,16 @@ times. Objects that must be first in their batch (`CREATE PROCEDURE`, `CREATE VI
 
 A script holding a statement that cannot run in a transaction (`CREATE DATABASE`,
 `ALTER DATABASE`, `BACKUP`, `RESTORE`, `RECONFIGURE`, full-text catalog changes) runs without one.
-Keep such statements in a script of their own.
+Keep such statements in a script of their own. Only the statements count, not a comment or a text that
+mentions them; when the script runs SQL from a string (`EXEC('…')`, `sp_executesql`), the string is
+looked through too.
 
 ### PostgreSQL
 
 A script runs as **one transaction**, so a failure leaves nothing behind.
 
-A script holding `CONCURRENTLY`, `VACUUM`, `CREATE DATABASE`, `DROP DATABASE`, `ALTER SYSTEM` or a
-tablespace change runs **without** a transaction, one statement at a time, because PostgreSQL
+A script with a `CONCURRENTLY` index, reindex or detach, `VACUUM`, `CREATE DATABASE`,
+`DROP DATABASE`, `ALTER SYSTEM` or a tablespace statement runs **without** a transaction, one statement at a time, because PostgreSQL
 refuses those inside one. If such a script fails halfway, the statements before the failure stay
 done and the script is recorded as failed. Make each statement safe to run twice
 (`CREATE INDEX CONCURRENTLY IF NOT EXISTS …`), fix the script, and run `liftoff -e test repair`
@@ -199,11 +201,30 @@ Several callbacks for one moment get a description: `after-migrate__grants.sql`,
   checksum, so you can change it at any time.
 - Each runs in a transaction of its own (or outside one, as a script would), after the script before
   it committed. A callback that fails stops the run like a failing script.
+- What `before-each-script.sql` sets on the session (a role, a `search_path`, a `SET` option) holds for
+  the script that follows, and `before-undo.sql` for the undo script. What any other callback sets
+  ends with it: see [Session settings](#session-settings).
 - Placeholders work, and `-- liftoff:for` limits it to some environments. A scratch database
   rebuilt for a check runs the migrate callbacks too.
 - `migrate --dry-run` shows them in the SQL it prints.
 - Flyway's file names (`beforeMigrate.sql`, `afterEachMigrate.sql`, `afterMigrate__grants.sql`, …)
   work as well, so the callbacks of a project moved from Flyway run unchanged.
+
+## Session settings
+
+Every script starts with the settings the connection began with. What a script sets for the session
+is put back when it ends, so it cannot change what the next script does:
+
+| engine | put back |
+| --- | --- |
+| PostgreSQL | the role (`SET ROLE`, `SET SESSION AUTHORIZATION`) and every `SET`, such as `search_path` |
+| SQL Server | the database (`USE`), `EXECUTE AS`, the `SET` options, language and date format, isolation level, lock timeout. Not `IDENTITY_INSERT`: switch it off in the script |
+| MySQL | the database (`USE`) and the session variables, such as `foreign_key_checks` and `sql_mode` |
+| Oracle | the current schema and the language settings (NLS). Not other `ALTER SESSION` parameters |
+| SQLite | the connection's pragmas, such as `foreign_keys` |
+
+To have a setting in every script, put it in `before-each-script.sql`. Temporary tables stay until
+the run ends.
 
 ## Baseline scripts
 

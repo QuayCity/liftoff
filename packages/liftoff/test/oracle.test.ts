@@ -280,3 +280,22 @@ end;
   assert.equal(await model.check(cfg, undefined), paths.length)
   assert.deepEqual(ids((await model.versusMigrations(cfg, undefined)).changes), [])
 })
+
+test('Oracle: ALTER SESSION does not reach the next script; the lock wait ends', { skip: !admin && 'set LIFTOFF_TEST_ORACLE' }, async () => {
+  const p = project('oracle', [['test', url, 'test', { ...env('shop_test'), allow_clean: true }]])
+  const cfg = p.cfg()
+  await runner.clean(cfg, 'test')
+  p.write('V1__set.sql', "alter session set nls_date_format = 'DD-MM-YYYY';\nalter session set current_schema = SYSTEM;\n")
+  p.write('V2__next.sql', "declare s varchar2(200); begin select sys_context('userenv', 'current_schema') || value into s from nls_session_parameters where parameter = 'NLS_DATE_FORMAT'; if s like 'SYSTEM%' or s like '%DD-MM-YYYY' then raise_application_error(-20000, 'carried over: ' || s); end if; end;\n/\n")
+  assert.equal((await runner.migrate(cfg, 'test')).applied.length, 2)
+  const { OracleConn } = await import('../src/core/oracle.ts')
+  const c = await OracleConn.open('test', cfg.env('test'))
+  const held = await c.lock('', 'liftoff_schema_history', { mode: 'advisory', onWait: () => {}, onTrouble: () => {}, reopen: () => OracleConn.open('test', cfg.env('test')) })
+  try {
+    cfg.lockTimeout = 1
+    await assert.rejects(runner.repair(cfg, 'test'), (e: unknown) => (e as { code?: string }).code === 'LIFTOFF_LOCK_TIMEOUT')
+  } finally {
+    await held.release()
+    await c.close()
+  }
+})

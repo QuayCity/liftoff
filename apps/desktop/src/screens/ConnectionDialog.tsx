@@ -261,7 +261,7 @@ export function ConnectionDialog({ open, onOpenChange, project, editing, default
           <Checkbox checked={allowClean} onChange={setAllowClean} label="Allow commands that erase this database (clean)" />
         )}
         {test && test !== 'running' && ('ok' in test
-          ? <InlineAlert tone="success" title="Connected">{test.ok.database} as {test.ok.user}, {engineName(engineOfUrl(effectiveUrl))} {test.ok.version}</InlineAlert>
+          ? <InlineAlert tone={test.ok.warning ? 'warning' : 'success'} title="Connected">{test.ok.database} as {test.ok.user}, {engineName(engineOfUrl(effectiveUrl))} {test.ok.version}{test.ok.warning && `. ${test.ok.warning}`}</InlineAlert>
           : <InlineAlert tone="danger" title="Couldn't connect">{test.error}</InlineAlert>)}
         {error && <InlineAlert tone="danger" title="Not saved">{error}</InlineAlert>}
         <button type="submit" hidden />

@@ -9,6 +9,9 @@ to them or override them.
 | `liftoff.user.toml` | your own environments (your dev and scratch databases) and your passwords if there is no keychain | no |
 | environment variables | CI pipelines, and secrets | – |
 
+Saving settings from the apps or with `liftoff settings --save` changes only what you changed: your
+comments and layout stay.
+
 When the same setting is in more than one place, the variables win over `liftoff.user.toml`, and
 that file wins over `liftoff.toml`.
 
@@ -74,7 +77,7 @@ allow_clean = true
 | `migrations` | `migrations` | the folder with the scripts, relative to the project folder. Sub-folders are read too |
 | `schemas` | `["public"]` or `["dbo"]` | the schemas LiftOff compares, captures and cleans. The history table goes in the first one. MySQL and Oracle: `[]`, as LiftOff manages the database each environment's URL names (MySQL) or the schema of the user it signs in as (Oracle). SQLite: `[]`, the whole file |
 | `history_table` | `liftoff_schema_history` | the history table's name. Do not change it once databases have history |
-| `lock` | `advisory` | PostgreSQL: how two `migrate` runs at once keep out of each other's way. `advisory` uses a session advisory lock; `table` uses a lease row instead, for PgBouncer in transaction pooling, RDS Proxy and Aurora Limitless. SQL Server always uses an application lock, MySQL a named lock (GET_LOCK), Oracle a row lock held by a second connection, SQLite a lease row |
+| `lock` | `advisory` | PostgreSQL: how two `migrate` runs at once keep out of each other's way. `advisory` uses a session advisory lock; `table` uses a lease row instead, for PgBouncer in transaction pooling, RDS Proxy and Aurora Limitless. SQL Server always uses an application lock, MySQL a named lock (GET_LOCK), Oracle a row lock held by a second connection, SQLite a lease row. A run waits for the other one; `--lock-timeout 60` gives up after that many seconds (exit 16) |
 | `placeholders` | none | `${name}` values for every environment (see [Placeholders](#placeholders)) |
 | `filters` | none | objects to leave out of comparisons (see [Filters](#filters)) |
 
@@ -113,7 +116,7 @@ host=db.example.com port=5432 dbname=shop user=app_user sslmode=require
 | setting | what |
 | --- | --- |
 | port | 5432 when left out |
-| `sslmode` | `prefer` (the default: encrypted when the server supports it), `require`, or `disable` |
+| `sslmode` | `prefer` (the default: encrypted when the server supports it, with a warning when it does not, except on this computer), `require`, or `disable` |
 
 Do not write the password in the URL; use `password` or a variable.
 
@@ -171,7 +174,7 @@ jdbc:mysql://db.example.com:3306/shop     (the JDBC form works too)
 | --- | --- |
 | port | 3306 when left out |
 | the database | the one LiftOff manages: its tables, views, routines and triggers. Dev, test and prod may have databases of different names |
-| `sslmode` | `prefer` (the default: encrypted when the server offers it, as MySQL's own clients do), `require` (always encrypted), `verify-full` (encrypted, and the certificate is checked), or `disable` |
+| `sslmode` | `prefer` (the default: encrypted when the server offers it, as MySQL's own clients do, with a warning when it does not, except on this computer), `require` (always encrypted), `verify-full` (encrypted, and the certificate is checked), or `disable` |
 
 MySQL commits DDL (CREATE, ALTER, DROP, …) at once, so a script with DDL cannot be rolled back: if
 it fails part-way, what ran stays, the history records the failure, and `liftoff repair` clears it

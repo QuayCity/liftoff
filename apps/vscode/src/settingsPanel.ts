@@ -119,8 +119,8 @@ export class SettingsPanel {
 
   private async test(name: string): Promise<void> {
     try {
-      const s = await this.lo.run<{ database: string; user: string; version: string }>(['test-connection'], name)
-      this.post({ type: 'tested', name, ok: true, message: `Connected to ${s.database} as ${s.user} (${s.version})` })
+      const s = await this.lo.run<{ database: string; user: string; version: string; warning?: string }>(['test-connection'], name)
+      this.post({ type: 'tested', name, ok: true, message: `Connected to ${s.database} as ${s.user} (${s.version})${s.warning ? `. ${s.warning}` : ''}` })
     } catch (e) {
       this.post({ type: 'tested', name, ok: false, message: text(e) })
     }

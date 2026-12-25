@@ -10,7 +10,7 @@ import { open, type HistoryRow } from './db.ts'
 import { configError, validateError } from './errors.ts'
 import { compareVersions, parseVersion, scan } from './migration.ts'
 import { PgConn, quoteIdent } from './postgres.ts'
-import { quiet, type Log } from './runner.ts'
+import { lockOptions, quiet, type Log } from './runner.ts'
 import { keychainEnabled } from './keychain.ts'
 
 export const DEFAULT_TABLE = 'flyway_schema_history'
@@ -304,7 +304,7 @@ export async function importHistory(cfg: Config, envName: string | undefined, fr
     throw configError(`importing Flyway history works on PostgreSQL only for now; on ${conn.engine}, baseline the database at Flyway's latest version instead`)
   }
   const c = conn
-  const held = await c.lock(schema, table, cfg.project.lock, () => log('info', 'Another run holds the lock on this database; waiting'), () => open(name, env))
+  const held = await c.lock(schema, table, lockOptions(cfg, name, env, log))
   try {
     if (!(await c.historyExists(schema, fromTable))) throw configError(`${name} has no ${schema}.${fromTable}`)
     await c.ensureHistory(schema, table)

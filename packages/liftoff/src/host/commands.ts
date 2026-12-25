@@ -136,7 +136,7 @@ function draftToTest(root: string, name: string | undefined, typed: Environment)
 async function serverInfo(name: string, env: Environment) {
   const c = await open(name, env)
   try {
-    return await c.serverInfo()
+    return { ...(await c.serverInfo()), ...(c.notice && { warning: c.notice }) }
   } finally {
     await c.close()
   }
