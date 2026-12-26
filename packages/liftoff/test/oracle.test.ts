@@ -10,7 +10,7 @@ import { MigrationError } from '../src/core/errors.ts'
 import * as model from '../src/core/model.ts'
 import { OracleConn } from '../src/core/oracle.ts'
 import * as runner from '../src/core/runner.ts'
-import { limitsAndConditions, lostConnection, referenceRows, project, sql, succeeds } from './helpers.ts'
+import { killedRun, limitsAndConditions, lostConnection, referenceRows, project, sql, succeeds } from './helpers.ts'
 
 /** e.g. oracle://system:liftoff@localhost:51621/FREEPDB1: a user that may create users. */
 const admin = process.env.LIFTOFF_TEST_ORACLE
@@ -320,4 +320,16 @@ test('Oracle: the connection is lost during a script', { skip: !admin && 'set LI
     await a.batch("begin for s in (select sid, serial# n from v$session where username = 'LOST_TEST') loop execute immediate 'alter system disconnect session ''' || s.sid || ',' || s.n || ''' immediate'; end loop; end;\n/").catch(() => {}) // ORA-00031: marked, ends in a moment
     await a.close()
   })
+})
+
+test('Oracle: the process is killed during a script; SQL*Plus lines', { skip: !admin && 'set LIFTOFF_TEST_ORACLE' }, async () => {
+  await freshUsers('lost_test')
+  const p = project('oracle', [['test', url, 'test', env('lost_test')]])
+  await killedRun(p, 'create table half (id number);\ndeclare t number := dbms_utility.get_time; begin while dbms_utility.get_time - t < 500 loop null; end loop; end;\n/\n')
+  p.write('V2__cut.sql', "SET DEFINE OFF\nPROMPT Don't worry\nREM it's fine\nWHENEVER SQLERROR EXIT FAILURE\ncreate table from_sqlplus (id number, note varchar2(20) default 'a & b');\nSHOW ERRORS\nEXIT;\n")
+  p.write('V3__exec.sql', 'EXEC dbms_output.put_line(1)\n')
+  await assert.rejects(runner.migrate(p.cfg(), 'test'), /V3__exec\.sql:1.*EXEC.*SQL\*Plus/s)
+  assert.equal((await runner.info(p.cfg(), 'test')).find((i) => i.script === 'V2__cut.sql')!.state, 'pending', 'said before anything runs')
+  p.remove('V3__exec.sql')
+  assert.equal((await runner.migrate(p.cfg(), 'test')).applied.length, 1)
 })

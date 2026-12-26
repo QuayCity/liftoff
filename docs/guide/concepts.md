@@ -81,7 +81,7 @@ a script that was **edited after it ran**: the checksum no longer matches the fi
 | --- | --- |
 | pending | not run here yet; the next `migrate` runs it |
 | applied | ran and worked. `applied (changed!)`: the file was edited after it ran |
-| failed | ran and failed, part-way: a script that ran outside a transaction (on PostgreSQL one with `CONCURRENTLY`; on MySQL and Oracle any script with DDL) can leave this. `repair` clears it |
+| failed | ran and failed, part-way: a script that ran outside a transaction (on PostgreSQL one with `CONCURRENTLY`; on MySQL and Oracle any script with DDL) can leave this, and so can a run that was stopped in the middle of such a script. `repair` clears it |
 | outdated | a repeatable script whose file changed since it ran; the next `migrate` runs it again |
 | ignored | older than the latest applied script; `migrate --out-of-order` runs it |
 | missing | ran here, but the file is gone |

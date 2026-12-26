@@ -5,8 +5,26 @@ import type { Engine } from './config.ts'
 
 export type Token = { up: string; raw: string; at: number; line: number; depth: number }
 
-/** The SQL with comments and string contents replaced by spaces (newlines kept), and quoted identifiers. */
-export function mask(sql: string, engine: Engine): { text: string; quoted: Map<number, string> } {
+/** `COPY … FROM stdin;` and the rows after it: where the statement starts, its `;`, the rows, and what follows the `\.` line. */
+export type CopyBlock = { from: number; semi: number; data: number; dataEnd: number; end: number }
+
+/**
+ * How much of `rest`, the start of a line between two statements, is a SQL*Plus command that only
+ * formats output or asks for what LiftOff does anyway (stop at the first error); 0 when it is not one.
+ */
+export function sqlplusNoise(rest: string): number {
+  const m =
+    /^[ \t]*(?:(?:prompt|pro|rem|remark|spool|ttitle|btitle|column|col|break|compute|clear|timing)(?=[ \t;\r\n]|$)(?![ \t]*(?::=|\.|\())|set[ \t]+(?!transaction\b|constraints?\b|role\b)\w+[ \t]+\S|show?[ \t]+err|whenever[ \t]+(?:sqlerror|oserror)[ \t]+exit\b)[^\n]*/i.exec(rest) ??
+    /^[ \t]*(?:exit|quit)(?:[ \t]+[\w.]+)?[ \t]*;?\s*$/i.exec(rest)
+  return m ? m[0].length : 0
+}
+
+/** The SQL with comments, string contents, the rows of a COPY and SQL*Plus output commands replaced by spaces (newlines kept), and quoted identifiers. */
+export function mask(sql: string, engine: Engine): { text: string; quoted: Map<number, string>; copies: CopyBlock[] } {
+  const copies: CopyBlock[] = []
+  /** where the current statement starts, and whether it has begun */
+  let from = 0
+  let begun = false
   const out = sql.split('')
   const quoted = new Map<number, string>()
   const blank = (from: number, to: number) => {
@@ -16,7 +34,20 @@ export function mask(sql: string, engine: Engine): { text: string; quoted: Map<n
   while (i < sql.length) {
     const c = sql[i]
     const next = sql[i + 1]
-    if ((c === '-' && next === '-') || (c === '#' && engine === 'mysql')) {
+    if (engine === 'oracle' && (i === 0 || sql[i - 1] === '\n')) {
+      const line = sql.slice(i, sql.indexOf('\n', i) < 0 ? undefined : sql.indexOf('\n', i))
+      if (/^[ \t]*\/[ \t]*\r?$/.test(line)) begun = false
+      else if (!begun) {
+        const skip = sqlplusNoise(/^[ \t]*(exit|quit)\b/i.test(line) ? sql.slice(i) : line)
+        if (skip) {
+          blank(i, i + skip)
+          i += skip
+          continue
+        }
+      }
+    }
+    // pg_dump writes \restrict and \unrestrict around a dump, for psql.
+    if ((c === '-' && next === '-') || (c === '\\' && engine === 'postgresql' && /^\\(un)?restrict\b/.test(sql.slice(i, i + 12))) || (c === '#' && engine === 'mysql')) {
       const end = sql.indexOf('\n', i)
       const stop = end < 0 ? sql.length : end
       blank(i, stop)
@@ -70,9 +101,84 @@ export function mask(sql: string, engine: Engine): { text: string; quoted: Map<n
         blank(i + m[0].length, close)
         i = close + m[0].length
       } else i++
-    } else i++
+      begun = true
+    } else {
+      if (c === ';') {
+        if (engine === 'postgresql' && /^\s*copy\b[\s\S]*\bfrom\s+stdin\b/i.test(out.slice(from, i).join(''))) {
+          const eol = sql.indexOf('\n', i)
+          const data = eol < 0 ? sql.length : eol + 1
+          const stop = /^\\\.[ \t]*\r?(?:\n|$)/m.exec(sql.slice(data))
+          const b = { from, semi: i, data, dataEnd: stop ? data + stop.index : sql.length, end: stop ? data + stop.index + stop[0].length : sql.length }
+          copies.push(b)
+          blank(b.data, b.end)
+          i = b.end - 1
+        }
+        from = i + 1
+        begun = false
+      } else if (/\S/.test(c) && !(c === '/' && engine === 'oracle' && !begun)) begun = true
+      i++
+    }
   }
-  return { text: out.join(''), quoted }
+  return { text: out.join(''), quoted, copies }
+}
+
+/** Where a PostgreSQL script has `COPY … FROM stdin` with its rows. */
+export const copyBlocks = (sql: string): CopyBlock[] => mask(sql, 'postgresql').copies
+
+/** A line in a script that only a client program understands, not the database. */
+export type ClientCommand = { line: number; command: string; tool: string; hint: string }
+
+const INCLUDE = "put that file's SQL in this script, or in a script of its own"
+const VALUE = 'use a placeholder: ${name} in the script, with its value in liftoff.toml or --placeholder'
+const ENVIRONMENT = 'leave it out: the environment decides which database it is'
+/** What to do instead, by the command's name in lower case. */
+const INSTEAD: [RegExp, string][] = [
+  [/^(\\(i|ir|include|include_relative|\.)|:r|source|\.read|start|@.*)$/, INCLUDE],
+  [/^(\\(set|unset|gset|prompt)|:setvar|define|def|undefine|accept|variable|var|\.parameter)$/, VALUE],
+  [/^(\\(c|connect)|:connect|connect|conn|\.open)$/, ENVIRONMENT],
+  [/^exec(ute)?$/, 'write BEGIN … END; with a line with only / after it'],
+  [/^(\\copy|\.import)$/, 'write the rows as INSERT statements (on PostgreSQL also COPY … FROM stdin; with the rows after it)'],
+  [/^whenever$/, 'leave it out: LiftOff always stops at the first error'],
+]
+/** At the start of a line, whatever comes before: no SQL looks like that. `first`: only where a statement starts. */
+const CLIENTS: Partial<Record<Engine, { tool: string; line?: RegExp; first?: RegExp }>> = {
+  postgresql: { tool: 'psql', line: /^[ \t]*(\\[a-z!?]\w*)/i },
+  sqlserver: { tool: 'sqlcmd', line: /^[ \t]*(:(?:setvar|r|connect|on|out|error|exit|quit|list|reset|listvar|xml|serverlist|help|perftrace|ed)\b|!!)/i },
+  mysql: { tool: 'the mysql client', line: /^[ \t]*(\\[.!a-z])/i, first: /^[ \t]*(source|system|tee|notee|pager|nopager|prompt|rehash)(?=[ \t;\r]|$)/i },
+  sqlite: { tool: 'the sqlite3 shell', first: /^[ \t]*(\.[a-z]\w*)/i },
+}
+const SQLPLUS = /^(@.*|EXEC|EXECUTE|DEFINE|DEF|UNDEFINE|ACCEPT|CONNECT|CONN|START|HOST|VARIABLE|VAR|PRINT|EXIT|QUIT|WHENEVER)$/
+
+/** The lines of a script that psql, sqlcmd, SQL*Plus or another client would act on and the database refuses. */
+export function clientCommands(sql: string, engine: Engine): ClientCommand[] {
+  const out: ClientCommand[] = []
+  const found = (line: number, command: string, tool: string) =>
+    out.push({ line, command, tool, hint: INSTEAD.find(([re]) => re.test(command.toLowerCase()))?.[1] ?? 'leave the line out' })
+  if (engine === 'oracle') {
+    const t = outsideRoutines(sql, engine)
+    for (let i = 0; i < t.length; i++) {
+      if (i > 0 && t[i - 1].up !== ';') continue
+      if (t[i].up === 'DECLARE' || t[i].up === 'BEGIN') {
+        while (i < t.length && !(t[i].up === ';' && t[i].raw === '/')) i++
+      }
+      // A SQL*Plus command ends with its line, without a ;
+      while (i < t.length && SQLPLUS.test(t[i].up)) {
+        const { line } = t[i]
+        found(line, t[i].raw, 'SQL*Plus')
+        while (i < t.length && t[i].line === line) i++
+        if (t[i]?.up === 'DECLARE' || t[i]?.up === 'BEGIN') while (i < t.length && !(t[i].up === ';' && t[i].raw === '/')) i++
+      }
+    }
+    return out
+  }
+  const client = CLIENTS[engine]!
+  let open = false
+  mask(sql, engine).text.split('\n').forEach((text, n) => {
+    const m = client.line?.exec(text) ?? (open ? null : client.first?.exec(text))
+    if (m) found(n + 1, m[1], client.tool)
+    else if (text.trim()) open = !/;\s*$/.test(text)
+  })
+  return out
 }
 
 export function tokenize(sql: string, engine: Engine): Token[] {

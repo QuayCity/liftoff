@@ -1,6 +1,6 @@
 {
   "name": "liftoff",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "description": "Database migrations for PostgreSQL and SQL Server",
   "license": "MIT",
   "repository": {

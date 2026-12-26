@@ -14,7 +14,7 @@ the one you want: the desktop app's Windows installer gives you the app and the 
 
 - **A database**: PostgreSQL, SQL Server (including Azure SQL), MySQL (including Amazon RDS and
   Aurora, Azure Database for MySQL and Cloud SQL), Oracle, or a SQLite file. The automated tests
-  run against PostgreSQL 16, SQL Server 2022, MySQL 8.4, Oracle Database 23 Free and SQLite 3.
+  run against real servers; see [the versions](versions.md).
 - **One extra empty database for the scratch environment** (see [Concepts](concepts.md#the-scratch-database)).
   LiftOff can create it for you if your login is allowed to create databases; on SQLite it is a
   file next to the dev file. On Oracle the scratch is a user of its own, which a DBA creates.

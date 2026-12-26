@@ -10,7 +10,7 @@ import * as activity from '../core/activity.ts'
 import * as checks from '../core/checks.ts'
 import * as ci from '../core/ci.ts'
 import { Config, defaultSchemas, init, PROJECT_FILE, readSettings, saveSettings, type Environment, type Role, type SettingsChange } from '../core/config.ts'
-import { ENGINES, engineById, engineForUrl, engineOf, open } from '../core/db.ts'
+import { connecting, ENGINES, engineById, engineForUrl, engineOf, open } from '../core/db.ts'
 import * as compare from '../core/compare.ts'
 import { DataSession } from '../core/datacompare.ts'
 import { adopt } from '../core/adopt.ts'
@@ -60,6 +60,7 @@ const GLOBAL: Record<string, OptionSpec> = {
   'output-type': { type: 'string', default: 'text', help: 'text or json', value: 'TYPE' },
   placeholder: { type: 'string', multiple: true, help: 'Value for a ${NAME} placeholder in the scripts, for this run (wins over liftoff.toml); repeatable', value: 'NAME=VALUE' },
   'lock-timeout': { type: 'string', help: 'Give up (exit 16) when another run still holds the lock on the database after this many seconds; without it, wait', value: 'SECONDS' },
+  'connect-timeout': { type: 'string', help: 'Keep trying to connect for this many seconds when the server is not ready yet (an Azure SQL database that wakes up, a failover); 0: try once [default: 60]', value: 'SECONDS' },
   'statement-timeout': { type: 'string', help: "Stop a script's statement that runs longer than this (90s, 10m, 2h); a script's own -- liftoff:timeout wins. Not on SQLite", value: 'TIME' },
   help: { type: 'boolean', short: 'h', help: 'Show help' },
   version: { type: 'boolean', short: 'V', help: 'Show the version' },
@@ -242,8 +243,8 @@ const COMMANDS: Record<string, Command> = {
       const text = list.map((e) => `${e.name.padEnd(16)} ${e.role.padEnd(8)} ${e.engine}`).join('\n')
       const scripts = scan(cfg.migrationsDir())
       const hasScripts = scripts.some((s) => s.kind === 'versioned' || s.kind === 'baseline')
-      const notes = [versionNote(scripts)].filter((n): n is string => !!n)
       const misnamed = misnamedNote(cfg.migrationsDir()) ?? null
+      const notes = [versionNote(scripts), runner.encodingNoteFor(cfg, scripts)].filter((n): n is string => !!n)
       return [
         { engine: p.engine, environments: list, migrations: p.migrations, name: p.name, schemas: p.schemas, has_scripts: hasScripts, notes, misnamed },
         [`${p.name} (${p.engine}, scripts in ${p.migrations})`, text, ...[...notes, misnamed].filter((n) => n).map((n) => `note: ${n}`)].filter(Boolean).join('\n'),
@@ -979,6 +980,9 @@ async function main(argv: string[]): Promise<number> {
       return [p.slice(0, i), p.slice(i + 1)]
     })
     if (v['lock-timeout'] !== undefined && !/^\d+$/.test(v['lock-timeout'] as string)) throw new UsageError('--lock-timeout must be a whole number of seconds')
+    if (v['connect-timeout'] !== undefined && !/^\d+$/.test(v['connect-timeout'] as string)) throw new UsageError('--connect-timeout must be a whole number of seconds')
+    if (v['connect-timeout'] !== undefined) connecting.seconds = Number(v['connect-timeout'])
+    connecting.say = (m) => log('warn', m)
     const statementTimeout = v['statement-timeout'] === undefined ? undefined : parseSeconds(v['statement-timeout'] as string)
     if (v['statement-timeout'] !== undefined && !statementTimeout) throw new UsageError('--statement-timeout must be a time like 90s, 10m or 2h')
     const ctx: Ctx = {

@@ -5,7 +5,7 @@ import { test } from 'node:test'
 import { open } from '../src/core/db.ts'
 import { LiftoffError, MigrationError } from '../src/core/errors.ts'
 import * as runner from '../src/core/runner.ts'
-import { limitsAndConditions, lostConnection, referenceRows, pgSchemaReset, project, sql } from './helpers.ts'
+import { killedRun, limitsAndConditions, lostConnection, referenceRows, pgSchemaReset, project, sql } from './helpers.ts'
 
 const base = process.env.LIFTOFF_TEST_PG
 
@@ -213,4 +213,34 @@ test('PostgreSQL: a user with rights on the schema only, not on the database', {
   } finally {
     await sql(cfg, 'test', 'drop owned by shop_deploy; drop role shop_deploy')
   }
+})
+
+test('PostgreSQL: the process is killed during a script outside a transaction', { skip: !base && 'set LIFTOFF_TEST_PG' }, async () => {
+  const p = project('postgresql', [['test', `${base}/shop_test`, 'test']])
+  await sql(p.cfg(), 'test', pgSchemaReset)
+  await killedRun(p, 'create table half (id int);\nvacuum half;\nselect pg_sleep(6);\n')
+})
+
+test('PostgreSQL: a pg_dump file with COPY data, and psql commands', { skip: !base && 'set LIFTOFF_TEST_PG' }, async () => {
+  const p = project('postgresql', [['test', `${base}/shop_test`, 'test']])
+  const cfg = p.cfg()
+  await sql(cfg, 'test', pgSchemaReset)
+  const dump = (t: string) => `\\restrict abc\ncreate table public.${t} (id int, note text);\nCOPY public.${t} (id, note) FROM stdin;\n1\tit's; here\n2\t\\N\n3\tlast\n\\.\n\nCOPY public.${t} (id, note) FROM stdin;\n\\.\n\nalter table public.${t} add primary key (id);\n\\unrestrict abc\n`
+  p.write('V1__dump.sql', dump('a'))
+  p.write('V2__outside.sql', `${dump('b')}vacuum b;\n`)
+  const said: string[] = []
+  await runner.migrate(cfg, 'test', {}, (_l, m) => said.push(m))
+  for (const t of ['a', 'b']) await sql(cfg, 'test', `do $$ begin if (select count(*) || ',' || count(note) || ',' || max(note) from ${t}) <> '3,2,last' then raise 'wrong rows'; end if; end $$`)
+  // Bad rows fail the script, and nothing of it stays.
+  p.write('V3__bad.sql', 'create table c (id int);\ncopy c from stdin;\n1\nx\n\\.\n')
+  await assert.rejects(runner.migrate(cfg, 'test'), (e: unknown) => e instanceof MigrationError && /invalid input syntax/.test(e.message))
+  await assert.rejects(sql(cfg, 'test', 'select 1 from c'))
+  p.write('V3__bad.sql', 'create table c (id int);\n')
+  p.write('V4__psql.sql', 'select 1;\n\\i other.sql\n')
+  await assert.rejects(runner.migrate(cfg, 'test'), /V4__psql\.sql:2.*\\i.*psql/s)
+  // A callback is looked at before the first callback runs.
+  p.write('before-migrate.sql', 'create table by_callback (id int);\n\\i other.sql\n')
+  await assert.rejects(runner.migrate(cfg, 'test'), /before-migrate\.sql:2: \\i is a command of psql/)
+  p.remove('before-migrate.sql')
+  assert.equal((await runner.info(cfg, 'test')).find((i) => i.script === 'V3__bad.sql')!.state, 'pending', 'said before anything runs')
 })

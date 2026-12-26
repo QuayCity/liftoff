@@ -47,6 +47,8 @@ export type ErrorReport = {
 export class LiftoffError extends Error {
   readonly code: ErrorCode
   readonly exitCode: number
+  /** a connection the server refused for now: starting up, failing over, too busy */
+  temporary = false
 
   constructor(code: ErrorCode, exitCode: number, message: string) {
     super(message)
@@ -60,7 +62,24 @@ export class LiftoffError extends Error {
 }
 
 export const configError = (msg: string) => new LiftoffError('LIFTOFF_CONFIG', 2, msg)
-export const connectError = (env: string, msg: string) => new LiftoffError('LIFTOFF_CONNECT', 10, `could not connect to '${env}': ${msg}`)
+export const connectError = (env: string, msg: string, temporary = false) => Object.assign(new LiftoffError('LIFTOFF_CONNECT', 10, `could not connect to '${env}': ${msg}`), { temporary })
+
+/** `localhost` is tried on IPv6 and IPv4; when both fail Node reports an AggregateError whose own message is empty. */
+export function messageOf(e: unknown): string {
+  if (e instanceof AggregateError && !e.message) return [...new Set(e.errors.map((x) => (x instanceof Error ? x.message : String(x))))].join('; ')
+  return e instanceof Error ? e.message : String(e)
+}
+
+/** Errors of a server that will answer again soon: starting up or shutting down, a failover, too many connections. */
+const TEMPORARY = {
+  postgresql: ['57P03', '53300'],
+  // Azure SQL's list, an availability group between two primaries (983), and a server in upgrade mode (18401).
+  sqlserver: ['40613', '40197', '40501', '49918', '49919', '49920', '10928', '10929', '983', '18401'],
+  mysql: ['1040', '1053'],
+  oracle: ['1033', '1034', '1089', '1090', '12526', '12527', '12528'],
+  sqlite: [],
+}
+export const isTemporary = (engine: keyof typeof TEMPORARY, code: string | number | undefined) => code !== undefined && (TEMPORARY[engine] as string[]).includes(String(code))
 export const validateError = (msg: string) => new LiftoffError('LIFTOFF_VALIDATE', 12, msg)
 /** A database refused a statement. `detail` is its own wording, e.g. `ERROR: relation "x" does not exist`. */
 export class DbError extends LiftoffError {

@@ -7,7 +7,7 @@ import { saveProject } from '../src/core/config.ts'
 import { LiftoffError, MigrationError } from '../src/core/errors.ts'
 import * as runner from '../src/core/runner.ts'
 import { SqlServerConn } from '../src/core/sqlserver.ts'
-import { limitsAndConditions, lostConnection, referenceRows, project, sql, succeeds, msDatabases } from './helpers.ts'
+import { killedRun, limitsAndConditions, lostConnection, referenceRows, project, sql, succeeds, msDatabases } from './helpers.ts'
 
 const base = process.env.LIFTOFF_TEST_MSSQL
 
@@ -187,4 +187,9 @@ test('SQL Server: the connection is lost during a script; a file with a byte ord
     sql(p.cfg(), 'test', "declare @s varchar(max) = ''; select @s += 'kill ' + cast(session_id as varchar) + ';' from sys.dm_exec_sessions where database_id = db_id() and session_id <> @@spid; exec(@s)"))
   p.write('V4__bom.sql', '\ufeffcreate table bom (id int);\n')
   assert.equal((await runner.migrate(p.cfg(), 'test')).applied.length, 1)
+})
+
+test('SQL Server: the process is killed after a script committed by itself', { skip: !base && 'set LIFTOFF_TEST_MSSQL' }, async () => {
+  await msDatabases(base!, ['lost_test'])
+  await killedRun(project('sqlserver', [['test', `${base};databaseName=lost_test`, 'test']]), "create table half (id int);\ncommit;\nwaitfor delay '00:00:20';\n")
 })

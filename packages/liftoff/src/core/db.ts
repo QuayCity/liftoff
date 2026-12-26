@@ -250,11 +250,29 @@ export function checkVars(envName: string, env: Environment): void {
   }
 }
 
+/** How long `open` keeps trying a server that is not ready yet (--connect-timeout), and who hears about it. */
+export const connecting = { seconds: 60, say: (_message: string): void => {} }
+
+/** Tries again while the server says it cannot answer yet. Only opening a connection is ever repeated, never a script. */
+async function patiently(connect: () => Promise<Conn>): Promise<Conn> {
+  const end = Date.now() + connecting.seconds * 1000
+  for (let n = 1; ; n++) {
+    try {
+      return await connect()
+    } catch (e) {
+      const wait = Math.min(n * 1000, 5000)
+      if (!(e instanceof LiftoffError && e.temporary) || Date.now() + wait > end) throw e
+      connecting.say(`${e.message}; trying again, for ${Math.round((end - Date.now()) / 1000)} s more`)
+      await sleep(wait)
+    }
+  }
+}
+
 /** Opens a connection to an environment, on the engine its URL names. */
 export async function open(envName: string, env: Environment): Promise<Conn> {
   checkVars(envName, env)
   try {
-    return await engineForUrl(env.url).open(envName, env)
+    return await patiently(() => engineForUrl(env.url).open(envName, env))
   } catch (e) {
     if (env.savedFor === undefined || !(e instanceof LiftoffError) || e.code !== 'LIFTOFF_CONNECT') throw e
     throw new LiftoffError(e.code, e.exitCode, `${e.message}\nThe saved password is for ${env.savedFor}, so it was not used: enter it again for this server in the desktop app, the VS Code settings or liftoff.user.toml`)

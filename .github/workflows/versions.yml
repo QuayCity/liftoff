@@ -1,0 +1,137 @@
+# The database versions LiftOff supports (docs/guide/versions.md): the oldest and the newest of each,
+# and databases that were deployed with earlier releases of LiftOff. Every week, and by hand before a
+# release; the Tests workflow runs one version of each on every pull request.
+name: Versions
+
+on:
+  schedule:
+    - cron: '17 4 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  LIFTOFF_NO_KEYRING: '1'
+
+jobs:
+  databases:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: PostgreSQL 14, image: 'postgres:14-alpine', kind: pg }
+          - { name: PostgreSQL 19, image: 'postgres:19-alpine', kind: pg }
+          - { name: SQL Server 2019, image: 'mcr.microsoft.com/mssql/server:2019-latest', kind: ms }
+          - { name: SQL Server 2025, image: 'mcr.microsoft.com/mssql/server:2025-latest', kind: ms }
+          - { name: MySQL 8.0, image: 'mysql:8.0', kind: my }
+          - { name: MySQL 9, image: 'mysql:9', kind: my }
+          - { name: Oracle 21, image: 'gvenzl/oracle-xe:21-slim', kind: ora, service: XEPDB1 }
+          - { name: Oracle 23ai, image: 'gvenzl/oracle-free:23-slim', kind: ora, service: FREEPDB1 }
+    defaults:
+      run:
+        shell: bash
+        working-directory: packages/liftoff
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: packages/liftoff/package-lock.json
+      - run: npm ci
+      - name: Start the database and run its tests
+        env:
+          IMAGE: ${{ matrix.image }}
+          KIND: ${{ matrix.kind }}
+          SERVICE: ${{ matrix.service }}
+        run: |
+          wait_for() { for _ in $(seq 1 120); do "$@" > /dev/null 2>&1 && return; sleep 2; done; docker logs db | tail -20; exit 1; }
+          case "$KIND" in
+            pg)
+              docker run -d --name db -e POSTGRES_PASSWORD=liftoff -p 55432:5432 "$IMAGE"
+              export LIFTOFF_TEST_PG=postgres://postgres:liftoff@localhost:55432
+              # Over TCP: the image first starts a server for itself, on the socket only.
+              wait_for docker exec db pg_isready -h 127.0.0.1 -U postgres
+              for d in shop_dev shop_scratch shop_test; do docker exec db psql -U postgres -c "create database $d"; done
+              tests='postgres-runner postgres-diff compare datacompare activity adopt cherry-pick for-topic model-source rebaseline' ;;
+            ms)
+              docker run -d --name db -e ACCEPT_EULA=Y -e MSSQL_PID=Developer -e 'MSSQL_SA_PASSWORD=Liftoff!2026' -p 51433:1433 "$IMAGE"
+              export LIFTOFF_TEST_MSSQL='sqlserver://localhost:51433;encrypt=true;trustServerCertificate=true;user=sa;password=Liftoff!2026'
+              wait_for docker exec db /opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P 'Liftoff!2026' -Q 'select 1'
+              tests='sqlserver-runner sqlserver-diff adopt activity cherry-pick datacompare model-source' ;;
+            my)
+              docker run -d --name db -e MYSQL_ROOT_PASSWORD=liftoff -p 53306:3306 "$IMAGE"
+              export LIFTOFF_TEST_MYSQL=mysql://root:liftoff@localhost:53306
+              wait_for docker exec db mysql -h127.0.0.1 -uroot -pliftoff -e 'select 1'
+              tests=mysql ;;
+            ora)
+              docker run -d --name db -e ORACLE_PASSWORD=liftoff -p 51621:1521 "$IMAGE"
+              export LIFTOFF_TEST_ORACLE="oracle://system:liftoff@localhost:51621/$SERVICE"
+              wait_for docker exec db healthcheck.sh
+              tests=oracle ;;
+          esac
+          node --test --test-concurrency=1 $(printf 'test/%s.test.ts ' $tests)
+
+  upgrade:
+    name: Databases deployed with earlier releases
+    runs-on: ubuntu-latest
+    services:
+      pg:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: liftoff
+          POSTGRES_DB: shop_test
+        ports: ['55432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 2s --health-timeout 5s --health-retries 30
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: liftoff
+        ports: ['53306:3306']
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -uroot -pliftoff" --health-interval 2s --health-timeout 5s --health-retries 60
+      mssql:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: 'Y'
+          MSSQL_PID: Developer
+          MSSQL_SA_PASSWORD: Liftoff!2026
+        ports: ['51433:1433']
+      oracle:
+        image: gvenzl/oracle-free:23-slim
+        env:
+          ORACLE_PASSWORD: liftoff
+        ports: ['51621:1521']
+        options: >-
+          --health-cmd healthcheck.sh --health-interval 5s --health-timeout 5s --health-retries 120
+    env:
+      LIFTOFF_TEST_PG: postgres://postgres:liftoff@localhost:55432
+      LIFTOFF_TEST_MSSQL: sqlserver://localhost:51433;encrypt=true;trustServerCertificate=true;user=sa;password=Liftoff!2026
+      LIFTOFF_TEST_MYSQL: mysql://root:liftoff@localhost:53306
+      LIFTOFF_TEST_ORACLE: oracle://system:liftoff@localhost:51621/FREEPDB1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: packages/liftoff/package-lock.json
+      - run: npm ci
+        working-directory: packages/liftoff
+      - name: The last release of each 0.x version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir old
+          for v in $(gh api 'repos/QuayCity/liftoff/releases?per_page=100' --jq '.[].tag_name | ltrimstr("v")' | sort -t. -k1,1n -k2,2nr -k3,3nr | sort -t. -u -k1,2); do
+            gh release download "v$v" -R QuayCity/liftoff -p liftoff-linux-x64 -O "old/liftoff-$v"
+          done
+          chmod +x old/*
+          ls old
+      - name: Go on with this version
+        working-directory: packages/liftoff
+        run: LIFTOFF_TEST_OLD="$GITHUB_WORKSPACE/old" node --test test/upgrade.test.ts

@@ -6,6 +6,7 @@
 //   LIFTOFF_TEST_ORACLE    oracle://system:liftoff@localhost:51621/FREEPDB1 (a user that may create users)
 
 import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
@@ -116,6 +117,45 @@ export async function lostConnection(p: ReturnType<typeof project>, sleep: strin
   if (now['V2__long.sql'] === 'failed') await runner.repair(cfg, 'test')
   p.write('V2__long.sql', 'create table during_it (id int);\n')
   assert.equal((await runner.migrate(cfg, 'test')).applied.length, 2)
+}
+
+/**
+ * The same on every engine: the process is killed during a script that cannot be rolled back. The
+ * script is not simply pending: LiftOff says it never finished, and `repair` lets it run again, also
+ * when it was the first one on the database. `cut` creates a table `half`, then takes a while.
+ */
+export async function killedRun(p: ReturnType<typeof project>, cut: string): Promise<void> {
+  const cfg = p.cfg()
+  const kill = async (script: string) => {
+    const cli = spawn(process.execPath, [path.join(import.meta.dirname, '../src/cli/main.ts'), '-C', p.dir, '-e', 'test', 'migrate'], { stdio: ['ignore', 'ignore', 'pipe'] })
+    const gone = new Promise((r) => cli.once('exit', r))
+    await new Promise<void>((resolve, reject) => {
+      let said = ''
+      cli.once('exit', () => reject(new Error(`it ended by itself: ${said}`)))
+      cli.stderr.on('data', (d) => {
+        said += d
+        if (said.includes(`Running ${script}`)) setTimeout(resolve, 1200)
+      })
+    })
+    cli.kill('SIGKILL')
+    await gone
+  }
+  const state = async (script: string) => (await runner.info(cfg, 'test')).find((i) => i.script === script)!
+  p.write('V1__cut.sql', cut)
+  await kill('V1__cut.sql')
+  const i = await state('V1__cut.sql')
+  assert.deepEqual([i.state, i.unfinished, i.execution_time_ms], ['failed', true, null])
+  await assert.rejects(runner.migrate(cfg, 'test'), /V1__cut\.sql was started and never finished.*repair/s)
+  assert.deepEqual((await runner.repair(cfg, 'test')).removed_failed, ['V1__cut.sql'])
+  assert.equal((await state('V1__cut.sql')).state, 'pending')
+  // The table it made is still there: no "already has tables but no migration history".
+  p.write('V1__cut.sql', 'create table other_half (id int);\n')
+  assert.deepEqual((await runner.migrate(cfg, 'test')).applied.map((a) => a.script), ['V1__cut.sql'])
+  p.write('V2__cut.sql', cut.replace('half', 'more'))
+  await kill('V2__cut.sql')
+  assert.equal((await state('V2__cut.sql')).state, 'failed')
+  await runner.repair(cfg, 'test')
+  assert.equal((await state('V2__cut.sql')).state, 'pending')
 }
 
 /** The same on every engine: rows of reference tables in the schema model, generated migrations, their undo, and drift. `p` has empty dev, test and scratch databases. */

@@ -11,6 +11,7 @@ import {
   parseExpression,
   parseSeconds,
   checksum,
+  encodingNote,
   compareVersions,
   misnamed,
   mysqlNeedsNoTransaction,
@@ -70,6 +71,10 @@ test('files with a byte order mark: UTF-8 and UTF-16 give the same SQL and check
   const all = scan(dir)
   assert.deepEqual(all.map((s) => s.sql), [sql, sql, sql, sql])
   assert.equal(new Set(all.map((s) => s.checksum)).size, 1)
+  assert.deepEqual(all.map((s) => s.encoding), [undefined, 'UTF-8 with a byte order mark', 'UTF-16', 'UTF-16'])
+  assert.match(encodingNote(all)!, /V2__utf8\.sql, V3__utf16le\.sql \(UTF-16\), V4__utf16be\.sql \(UTF-16\)/)
+  assert.equal(encodingNote([all[0], { ...all[1], sql: '-- liftoff:allow file-encoding: SSMS\n' }]), undefined)
+  assert.match(encodingNote(Array.from({ length: 9 }, () => all[1]))!, /and 4 more/)
   fs.writeFileSync(path.join(dir, 'V5__old.sql'), Buffer.from(sql, 'latin1'))
   assert.throws(() => scan(dir), /V5__old.sql is not valid UTF-8; save it as UTF-8/)
 })

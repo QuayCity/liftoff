@@ -10,7 +10,7 @@ import { MigrationError } from '../src/core/errors.ts'
 import * as model from '../src/core/model.ts'
 import { MySqlConn } from '../src/core/mysql.ts'
 import * as runner from '../src/core/runner.ts'
-import { limitsAndConditions, lostConnection, referenceRows, project, sql, succeeds } from './helpers.ts'
+import { killedRun, limitsAndConditions, lostConnection, referenceRows, project, sql, succeeds } from './helpers.ts'
 
 const base = process.env.LIFTOFF_TEST_MYSQL
 
@@ -296,4 +296,9 @@ test('MySQL: the connection is lost during a script', { skip: !base && 'set LIFT
     for (const [id] of await c.query("select id from information_schema.processlist where db = 'lost_test'")) await c.batch(`kill ${id}`)
     await c.close()
   })
+})
+
+test('MySQL: the process is killed during a script', { skip: !base && 'set LIFTOFF_TEST_MYSQL' }, async () => {
+  await fresh('shop_test')
+  await killedRun(project('mysql', [['test', `${base}/shop_test`, 'test']]), 'create table half (id int);\ndo sleep(6);\n')
 })

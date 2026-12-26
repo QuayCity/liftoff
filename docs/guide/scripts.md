@@ -63,12 +63,35 @@ accepts the edited file on test. Do that on every environment that ran it.
 The checksum ignores line endings and a UTF-8 byte-order mark, so a Windows and a Linux checkout
 of the same file match. It is the same checksum Flyway stores.
 
+## How files are saved
+
+Save scripts as UTF-8 without a byte order mark ("UTF-8 without signature" in SQL Server Management
+Studio and Visual Studio). LiftOff also runs files with a byte order mark and UTF-16 files, but it
+names them in a warning: other tools may not read them, and git shows a UTF-16 file as binary, so
+nobody can review it. Saving such a script again as UTF-8 is safe, also after it ran: its checksum
+stays the same.
+
+## Commands of psql, sqlcmd and SQL*Plus
+
+A script is SQL. Lines that only a client program understands (`\i other.sql`, `:setvar`,
+`EXEC` in SQL*Plus) make `migrate` stop before it runs anything; it names each line and says what to
+write instead. These are fine, since LiftOff knows what they mean or they change nothing:
+
+- PostgreSQL: `COPY … FROM stdin;` with its rows, as `pg_dump` writes it, and `\restrict`;
+- SQL Server: `GO`, also with a count;
+- MySQL: `DELIMITER`;
+- Oracle: the `/` after a block, and `SET`, `PROMPT`, `REM`, `SHOW` and `SPOOL` lines, which are skipped.
+
 ## Transactions
 
 LiftOff opens and ends the transaction, so leave `COMMIT` and `ROLLBACK` out of a script. With one
 of its own, what the script committed cannot be rolled back when a later statement fails: LiftOff
 then records the script as failed, as for a script outside a transaction, and `repair` applies. The
 rule `own-transaction` ([Rules](rules.md)) reports such scripts.
+
+A script that does not run as one transaction is in the history as failed from the moment it starts,
+and gets its real result at the end. So when LiftOff itself is stopped halfway (a cancelled pipeline, a
+computer that went down), the next run says so instead of running the script again.
 
 ### SQL Server
 
