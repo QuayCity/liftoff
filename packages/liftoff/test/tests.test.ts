@@ -9,7 +9,6 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 import { test } from 'node:test'
-import { OracleConn } from '../src/core/oracle.ts'
 import { Config, saveEnvironment } from '../src/core/config.ts'
 import { createSample } from '../src/core/sample.ts'
 import { splitBatches } from '../src/core/migration.ts'
@@ -17,7 +16,7 @@ import { MySqlConn } from '../src/core/mysql.ts'
 import { PgConn } from '../src/core/postgres.ts'
 import * as tests from '../src/core/tests.ts'
 import * as diff from '../src/core/diff.ts'
-import { msDatabases, project, sql } from './helpers.ts'
+import { freshOracleUsers, msDatabases, project, sql } from './helpers.ts'
 
 const { LIFTOFF_TEST_PG: pg, LIFTOFF_TEST_MSSQL: ms, LIFTOFF_TEST_MYSQL: my, LIFTOFF_TEST_ORACLE: ora, LIFTOFF_TEST_TSQLT: tsqlt, LIFTOFF_TEST_PGTAP: pgtap, LIFTOFF_TEST_UTPLSQL: ut, LIFTOFF_TEST_DOTNET: dotnet } = process.env
 type P = ReturnType<typeof project>
@@ -70,10 +69,8 @@ test('plain SQL tests on MySQL', { skip: !my && 'set LIFTOFF_TEST_MYSQL' }, asyn
   await plain(project('mysql', [['scratch', `${my}/lo_tests`, 'scratch']]), (x) => `select ${x}`, true)
 })
 
-const oracleUser = async (server: string, user: string, grants = '') => {
-  const c = await OracleConn.open('admin', { url: server, ...admin })
-  await c.batch(`BEGIN EXECUTE IMMEDIATE 'DROP USER ${user} CASCADE'; EXCEPTION WHEN OTHERS THEN IF SQLCODE != -1918 THEN RAISE; END IF; END;\n/\nCREATE USER ${user} IDENTIFIED BY Liftoff_2026 QUOTA UNLIMITED ON users; GRANT CREATE SESSION, CREATE TABLE, CREATE VIEW, CREATE PROCEDURE${grants} TO ${user};`)
-  await c.close()
+const oracleUser = async (server: string, user: string) => {
+  await freshOracleUsers(server, user)
   return project('oracle', [['scratch', server.replace(/\/\/[^@/]*@/, '//'), 'scratch', { user, password: 'Liftoff_2026' }]])
 }
 
@@ -278,7 +275,7 @@ for (const [engine, url, on] of [['sqlite', 'sqlite:sample.db', true], ['postgre
       await c.batch('DROP DATABASE IF EXISTS lo_sample; CREATE DATABASE lo_sample')
       await c.close()
     }
-    const env = engine === 'oracle' ? (await oracleUser(url, 'lo_sample', ', CREATE SEQUENCE')).cfg().env('scratch') : { url, role: 'scratch' as const, allow_clean: false, placeholders: {} }
+    const env = engine === 'oracle' ? (await oracleUser(url, 'lo_sample')).cfg().env('scratch') : { url, role: 'scratch' as const, allow_clean: false, placeholders: {} }
     const root = createSample(path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'lo-sample-')), 'shop'), engine)
     saveEnvironment(root, 'scratch', env, true, false)
     const r = await tests.run(Config.load(root), {})

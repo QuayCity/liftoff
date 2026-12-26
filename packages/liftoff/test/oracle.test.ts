@@ -10,23 +10,14 @@ import { MigrationError } from '../src/core/errors.ts'
 import * as model from '../src/core/model.ts'
 import { OracleConn } from '../src/core/oracle.ts'
 import * as runner from '../src/core/runner.ts'
-import { batches, sizes, killedRun, limitsAndConditions, lostConnection, referenceRows, project, sql, succeeds } from './helpers.ts'
+import { batches, freshOracleUsers, sizes, killedRun, limitsAndConditions, lostConnection, referenceRows, project, sql, succeeds } from './helpers.ts'
 
 /** e.g. oracle://system:liftoff@localhost:51621/FREEPDB1: a user that may create users. */
 const admin = process.env.LIFTOFF_TEST_ORACLE
 const url = admin ? admin.replace(/\/\/[^@/]*@/, '//') : ''
 const PASSWORD = 'Liftoff_2026'
 
-async function freshUsers(...users: string[]) {
-  const a = await OracleConn.open('admin', { url: admin!, role: 'prod', allow_clean: false, placeholders: {} })
-  for (const u of users) {
-    await a.batch(`BEGIN EXECUTE IMMEDIATE 'DROP USER ${u} CASCADE'; EXCEPTION WHEN OTHERS THEN IF SQLCODE != -1918 THEN RAISE; END IF; END;
-/
-CREATE USER ${u} IDENTIFIED BY ${PASSWORD} QUOTA UNLIMITED ON users;
-GRANT CREATE SESSION, CREATE TABLE, CREATE VIEW, CREATE SEQUENCE, CREATE PROCEDURE, CREATE TRIGGER, CREATE TYPE, CREATE SYNONYM TO ${u};`)
-  }
-  await a.close()
-}
+const freshUsers = (...users: string[]) => freshOracleUsers(admin!, ...users)
 
 const env = (user: string) => ({ user, password: PASSWORD })
 
