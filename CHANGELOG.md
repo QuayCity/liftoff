@@ -17,13 +17,6 @@ headings, list items and bold: the app shows nothing else.
 - **Big updates in batches**: -- liftoff:batch 5000 pause 2s repeats an UPDATE or DELETE until no rows are left, each time in its own transaction.
 - **Rules that know how big a table is**: min_rows on a rule leaves small tables alone, and check says how many rows a table has.
 - **liftoff mcp**: the checks of a project as tools for a coding assistant. It cannot deploy, and never sees a connection.
-
-### Fixed
-- **SQL Server: GO after a name with an apostrophe**, such as [test it's right], was not seen, so the script failed with "Incorrect syntax near GO".
-
-## 0.8.1
-
-### New
 - **A warning for files with a byte order mark or in UTF-16**, as SQL Server Management Studio can save them: they run, but other tools may not read them. Saving them as UTF-8 without signature is safe, also after they ran. The rule file-encoding turns it off.
 - **A clear message for lines meant for psql, sqlcmd or SQL*Plus** (\i, :setvar, EXEC and so on): migrate names each line and what to write instead, before it runs anything. Also a lint rule, client-command.
 - **PostgreSQL: COPY … FROM stdin with its rows**, as pg_dump writes it, now runs.
@@ -32,6 +25,7 @@ headings, list items and bold: the app shows nothing else.
 - **The supported database versions, and what stays the same between versions of LiftOff**, are written down in the guide. The oldest and newest versions are tested every week, and so is going on with a database that an earlier release deployed.
 
 ### Fixed
+- **SQL Server: GO after a name with an apostrophe**, such as [test it's right], was not seen, so the script failed with "Incorrect syntax near GO".
 - **A run that was stopped in the middle of a script left no trace** when the script does not run as one transaction (on MySQL and Oracle any script that changes tables). The next run then ran it again. Now it is in the history as started and not finished, and migrate asks you to check first.
 - **After repair of a first script that failed, migrate refused** because the database had tables and no history.
 - **MySQL 9: comparing data** failed, since that version has no MD5 function. Saved data comparisons of earlier versions must be made again.
