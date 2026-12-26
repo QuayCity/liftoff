@@ -24,6 +24,7 @@ jobs:
   core:
     name: Core, CLI and VS Code extension
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     services:
       pg:
         image: postgres:16-alpine
@@ -106,6 +107,7 @@ jobs:
   engines:
     name: MySQL and Oracle
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     services:
       mysql:
         image: mysql:8.4
@@ -158,6 +160,7 @@ jobs:
   desktop:
     name: Desktop app screens
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -192,6 +195,7 @@ jobs:
       matrix:
         os: [windows-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     defaults:
       run:
         shell: bash

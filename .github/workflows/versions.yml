@@ -18,6 +18,7 @@ jobs:
   databases:
     name: ${{ matrix.name }}
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -78,6 +79,7 @@ jobs:
   frameworks:
     name: Unit test frameworks
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     defaults:
       run:
         shell: bash
@@ -125,6 +127,7 @@ jobs:
   upgrade:
     name: Databases deployed with earlier releases
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     services:
       pg:
         image: postgres:16-alpine

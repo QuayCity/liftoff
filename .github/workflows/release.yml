@@ -25,6 +25,7 @@ jobs:
     name: The tag matches the version in the code, with release notes
     if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Compare
@@ -50,6 +51,7 @@ jobs:
           - { os: windows-latest, name: win-x64, vsce: win32-x64, exe: liftoff.exe, ext: .exe }
           - { os: macos-latest, name: macos-arm64, vsce: darwin-arm64, exe: liftoff, ext: '' }
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     defaults:
       run:
         shell: bash
@@ -102,6 +104,7 @@ jobs:
     # On a dry run up to the checksums, so that part is tried out too.
     if: ${{ !cancelled() && needs.build.result == 'success' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: write
       id-token: write

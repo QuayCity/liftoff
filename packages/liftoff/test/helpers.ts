@@ -307,3 +307,24 @@ export async function batches(p: ReturnType<typeof project>, update: (set: strin
   await migrate()
   assert.deepEqual(await numbers('select count(*) from jobs'), [0])
 }
+
+/** Empty Oracle users with the password Liftoff_2026. A session of a test that was cut off can take a moment to end; until then the user cannot be dropped. */
+export async function freshOracleUsers(admin: string, ...users: string[]): Promise<void> {
+  const a = await open('admin', { url: admin, role: 'prod', allow_clean: false, placeholders: {} })
+  try {
+    for (const u of users) {
+      for (const until = Date.now() + 30_000; ; await new Promise((r) => setTimeout(r, 250))) {
+        try {
+          await a.batch(`BEGIN EXECUTE IMMEDIATE 'DROP USER ${u} CASCADE'; EXCEPTION WHEN OTHERS THEN IF SQLCODE != -1918 THEN RAISE; END IF; END;\n/`)
+          break
+        } catch (e) {
+          if (!/ORA-01940/.test(String(e)) || Date.now() > until) throw e
+        }
+      }
+      await a.batch(`CREATE USER ${u} IDENTIFIED BY Liftoff_2026 QUOTA UNLIMITED ON users;
+GRANT CREATE SESSION, CREATE TABLE, CREATE VIEW, CREATE SEQUENCE, CREATE PROCEDURE, CREATE TRIGGER, CREATE TYPE, CREATE SYNONYM TO ${u};`)
+    }
+  } finally {
+    await a.close() // an open connection keeps the test run from ending
+  }
+}
