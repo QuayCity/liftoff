@@ -19,7 +19,7 @@ import { clientCommands, mask, ownTransaction, tokenize, type Token } from './sq
 export type Severity = 'off' | 'info' | 'warn' | 'error'
 export const SEVERITIES: Severity[] = ['off', 'info', 'warn', 'error']
 
-export type RuleSetting = { severity: Severity; pattern?: string }
+export type RuleSetting = { severity: Severity; pattern?: string; /** not for tables known to have fewer rows (`sized` rules) */ min_rows?: number }
 export type CustomRule = { id: string; pattern: string; message: string; severity: Severity }
 /** `[rules]` in liftoff.toml */
 export type RulesConfig = { settings: Record<string, RuleSetting>; custom: CustomRule[] }
@@ -43,17 +43,17 @@ export type LintReport = {
   warnings: number
 }
 
-type Rule = { severity: Severity; help: string; engine?: Engine; needsPattern?: boolean }
+type Rule = { severity: Severity; help: string; engine?: Engine; needsPattern?: boolean; /** about one existing table, so its size matters (min_rows) */ sized?: boolean }
 
 /** The built-in catalogue with each rule's default severity. */
 export const RULES: Record<string, Rule> = {
-  'drop-table': { severity: 'warn', help: 'DROP TABLE: the data goes with it' },
-  'drop-column': { severity: 'warn', help: 'ALTER TABLE … DROP COLUMN: the data goes with it' },
-  truncate: { severity: 'warn', help: 'TRUNCATE empties a table' },
-  'delete-without-where': { severity: 'error', help: 'DELETE without a WHERE clause removes every row' },
-  'update-without-where': { severity: 'error', help: 'UPDATE without a WHERE clause changes every row' },
-  'not-null-without-default': { severity: 'warn', help: 'Adding a NOT NULL column without a default fails on a table that has rows' },
-  'column-type-change': { severity: 'warn', help: "Changing a column's type: values that do not fit the new type fail the script or are cut" },
+  'drop-table': { sized: true, severity: 'warn', help: 'DROP TABLE: the data goes with it' },
+  'drop-column': { sized: true, severity: 'warn', help: 'ALTER TABLE … DROP COLUMN: the data goes with it' },
+  truncate: { sized: true, severity: 'warn', help: 'TRUNCATE empties a table' },
+  'delete-without-where': { sized: true, severity: 'error', help: 'DELETE without a WHERE clause removes every row' },
+  'update-without-where': { sized: true, severity: 'error', help: 'UPDATE without a WHERE clause changes every row' },
+  'not-null-without-default': { sized: true, severity: 'warn', help: 'Adding a NOT NULL column without a default fails on a table that has rows' },
+  'column-type-change': { sized: true, severity: 'warn', help: "Changing a column's type: values that do not fit the new type fail the script or are cut" },
   'table-without-primary-key': { severity: 'warn', help: 'CREATE TABLE with no primary key (in the statement or later in the script)' },
   'select-star': { severity: 'warn', help: 'SELECT * in a view or a script: the columns change when the table does' },
   permissions: { severity: 'info', help: 'GRANT, REVOKE or DENY: permission changes, for the reviewer' },
@@ -62,9 +62,9 @@ export const RULES: Record<string, Rule> = {
   'users-and-roles': { severity: 'warn', help: 'Creates, changes or drops users, logins or roles' },
   'use-database': { severity: 'warn', help: 'USE switches database: the rest of the script runs there (SQL Server, MySQL)' },
   'own-transaction': { severity: 'warn', help: 'COMMIT or ROLLBACK in a script that LiftOff runs in a transaction: a failure can then leave part of it behind' },
-  'blocking-index': { severity: 'warn', engine: 'postgresql', help: 'CREATE INDEX without CONCURRENTLY on an existing table: nobody can write to it until the index is built' },
-  'constraint-scan': { severity: 'warn', engine: 'postgresql', help: 'A foreign key or check added without NOT VALID to an existing table: writes wait while every row is checked' },
-  'offline-index': { severity: 'off', engine: 'sqlserver', help: 'CREATE INDEX without ONLINE = ON on an existing table: others wait until it is built (needs Enterprise, Developer or Azure SQL)' },
+  'blocking-index': { sized: true, severity: 'warn', engine: 'postgresql', help: 'CREATE INDEX without CONCURRENTLY on an existing table: nobody can write to it until the index is built' },
+  'constraint-scan': { sized: true, severity: 'warn', engine: 'postgresql', help: 'A foreign key or check added without NOT VALID to an existing table: writes wait while every row is checked' },
+  'offline-index': { sized: true, severity: 'off', engine: 'sqlserver', help: 'CREATE INDEX without ONLINE = ON on an existing table: others wait until it is built (needs Enterprise, Developer or Azure SQL)' },
   'sensitive-columns': { severity: 'info', help: 'A column name that suggests personal or financial data (ssn, iban, card number, date of birth, …)' },
   'table-names': { severity: 'off', needsPattern: true, help: 'New table names must match a pattern (set pattern = "regex")' },
   'column-names': { severity: 'off', needsPattern: true, help: 'New column names must match a pattern (set pattern = "regex")' },
@@ -96,6 +96,11 @@ export function parseRules(t: unknown): RulesConfig {
       const o = v as Record<string, unknown>
       out.settings[id] = { severity: o.severity === undefined ? (RULES[id]?.needsPattern ? 'warn' : (RULES[id]?.severity ?? 'warn')) : severityOf(o.severity, `rules.${id}.severity`) }
       if (o.pattern !== undefined) out.settings[id].pattern = regex(o.pattern, `rules.${id}.pattern`)
+      if (o.min_rows !== undefined) {
+        if (!RULES[id]?.sized) throw configError(`rules.${id}.min_rows: only for rules about one table: ${Object.keys(RULES).filter((r) => RULES[r].sized).join(', ')}`)
+        if (!Number.isInteger(o.min_rows) || (o.min_rows as number) < 0) throw configError(`rules.${id}.min_rows must be a whole number, 0 or more`)
+        out.settings[id].min_rows = o.min_rows as number
+      }
     } else throw configError(`rules.${id} must be off, info, warn or error, or a table`)
   }
   const custom = (t as Record<string, unknown>).custom
@@ -141,7 +146,7 @@ const OBJECTS = new Set(['TABLE', 'VIEW', 'INDEX', 'FUNCTION', 'PROCEDURE', 'PRO
 /** `ON DELETE`, `AFTER UPDATE`, `GRANT SELECT, UPDATE`, `MERGE … THEN DELETE`, `UNION SELECT`, … */
 const NOT_AFTER = new Set(['ON', 'AFTER', 'BEFORE', 'OF', 'FOR', 'GRANT', 'REVOKE', 'DENY', ',', 'INSTEAD', 'OR', 'THEN', 'AS', 'UNION', 'ALL', 'EXCEPT', 'INTERSECT', 'WITH', '('])
 
-function statements(tokens: Token[]): Token[][] {
+export function statements(tokens: Token[]): Token[][] {
   const out: Token[][] = []
   let cur: Token[] = []
   const flush = () => {
@@ -168,7 +173,7 @@ function statements(tokens: Token[]): Token[][] {
 }
 
 /** `schema.name` starting at token i; returns the text and the index after it. */
-function nameAt(s: Token[], i: number): [string, number] {
+export function nameAt(s: Token[], i: number): [string, number] {
   const parts: string[] = []
   while (i < s.length && /^[\p{L}\p{N}_@#$"]/u.test(s[i].up)) {
     parts.push(s[i].raw)
@@ -186,7 +191,24 @@ const CONSTRAINT_WORDS = new Set(['CONSTRAINT', 'PRIMARY', 'FOREIGN', 'UNIQUE', 
 const SENSITIVE =
   /(^|_)(ssn|social_?security(_?number)?|passport(_?(no|number))?|iban|bank_?account(_?number)?|credit_?card(_?number)?|card_?number|cvv|cvc|tax_?id|national_?id|date_?of_?birth|birth_?date|dob)(_|$)/
 
-type Hit = { rule: string; line: number; message: string }
+type Hit = { rule: string; line: number; message: string; table?: string }
+
+/** About how many rows a table has, from the database's catalog. */
+export type TableSize = { schema: string; table: string; rows: number }
+export type RowsOf = (table: string) => number | undefined
+
+/** Looks a table up as a script names it; undefined when it is not known, or in more than one schema. */
+export function sizeOf(sizes: TableSize[], defaultSchema: string): RowsOf {
+  return (name) => {
+    const parts = name.toLowerCase().split('.')
+    const [table, schema] = [parts.at(-1), parts.at(-2)]
+    const found = sizes.filter((s) => s.table.toLowerCase() === table && (!schema || s.schema.toLowerCase() === schema))
+    return (found.length > 1 ? found.find((s) => s.schema.toLowerCase() === defaultSchema.toLowerCase()) : found[0])?.rows
+  }
+}
+
+/** `about 41 million`, `about 200` */
+const about = (n: number) => `about ${n >= 1e9 ? `${Math.round(n / 1e8) / 10} billion` : n >= 1e6 ? `${Math.round(n / 1e6)} million` : n >= 1e4 ? `${Math.round(n / 1e3)},000` : n.toLocaleString('en')}`
 
 /** Index after `ALTER TABLE [IF EXISTS] [ONLY] name`, and the name. */
 function alterTable(s: Token[]): [string, number] | undefined {
@@ -223,13 +245,13 @@ function check(statementsOf: Token[][], engine: Engine, settings: Record<string,
       let i = skipIf(s, 2)
       do {
         const [name, next] = nameAt(s, i)
-        hits.push({ rule: 'drop-table', line: at(0), message: `drops table ${name}` })
+        hits.push({ rule: 'drop-table', line: at(0), message: `drops table ${name}`, table: name })
         i = next + 1
       } while (s[i - 1]?.up === ',')
     }
     if (v0 === 'TRUNCATE') {
       const [name] = nameAt(s, s[1]?.up === 'TABLE' ? 2 : 1)
-      hits.push({ rule: 'truncate', line: at(0), message: `empties table ${name}` })
+      hits.push({ rule: 'truncate', line: at(0), message: `empties table ${name}`, table: name })
     }
     if ((v0 === 'DELETE' || v0 === 'UPDATE') && s[1]?.up !== 'STATISTICS' && s[1]?.up !== '(') {
       if (!s.some((t) => t.up === 'WHERE' && t.depth === d)) {
@@ -239,8 +261,8 @@ function check(statementsOf: Token[][], engine: Engine, settings: Record<string,
         const [name] = nameAt(s, i)
         hits.push(
           v0 === 'DELETE'
-            ? { rule: 'delete-without-where', line: at(0), message: `deletes every row of ${name}` }
-            : { rule: 'update-without-where', line: at(0), message: `updates every row of ${name}` },
+            ? { rule: 'delete-without-where', line: at(0), message: `deletes every row of ${name}`, table: name }
+            : { rule: 'update-without-where', line: at(0), message: `updates every row of ${name}`, table: name },
         )
       }
     }
@@ -276,8 +298,8 @@ function check(statementsOf: Token[][], engine: Engine, settings: Record<string,
     if (on > 0) {
       const [table] = nameAt(s, s[on + 1]?.up === 'ONLY' ? on + 2 : on + 1)
       if (!created.has(lastPart(table))) {
-        if (s[ix + 1].up !== 'CONCURRENTLY') hits.push({ rule: 'blocking-index', line: at(0), message: `builds an index on ${table} while nobody can write to it: use CREATE INDEX CONCURRENTLY, in a script of its own` })
-        if (!s.some((_, k) => is(s, k, 'ONLINE', '=', 'ON'))) hits.push({ rule: 'offline-index', line: at(0), message: `builds an index on ${table} while others wait: add WITH (ONLINE = ON)` })
+        if (s[ix + 1].up !== 'CONCURRENTLY') hits.push({ rule: 'blocking-index', line: at(0), message: `builds an index on ${table} while nobody can write to it: use CREATE INDEX CONCURRENTLY, in a script of its own`, table })
+        if (!s.some((_, k) => is(s, k, 'ONLINE', '=', 'ON'))) hits.push({ rule: 'offline-index', line: at(0), message: `builds an index on ${table} while others wait: add WITH (ONLINE = ON)`, table })
       }
     }
     if (v0 === 'CREATE' && s[1]?.up === 'MATERIALIZED') created.add(lastPart(nameAt(s, skipIf(s, 3))[0]))
@@ -314,14 +336,14 @@ function check(statementsOf: Token[][], engine: Engine, settings: Record<string,
           let k = skipIf(s, s[i + 1].up === 'COLUMN' ? i + 2 : i + 1)
           do {
             const [col, next] = nameAt(s, k)
-            hits.push({ rule: 'drop-column', line: s[i].line, message: `drops column ${col} of ${table}` })
+            hits.push({ rule: 'drop-column', line: s[i].line, message: `drops column ${col} of ${table}`, table })
             k = next + 1
             // SQL Server: DROP COLUMN a, b
           } while (engine === 'sqlserver' && s[k - 1]?.up === ',' && s[k]?.up !== 'DROP' && s[k]?.up !== 'ADD' && s[k]?.up !== 'ALTER' && k < s.length)
         }
         if (!created.has(lastPart(table))) {
           for (const [col, type] of typeChanges(s, i, engine)) {
-            hits.push({ rule: 'column-type-change', line: s[i].line, message: `changes column ${col} of ${table} to ${type}: values that do not fit fail the script or are cut` })
+            hits.push({ rule: 'column-type-change', line: s[i].line, message: `changes column ${col} of ${table} to ${type}: values that do not fit fail the script or are cut`, table })
           }
         }
         if (s[i].up === 'ADD' || (engine === 'sqlserver' && s[i].up === ',' && inAddList(s, i, d))) {
@@ -334,7 +356,7 @@ function check(statementsOf: Token[][], engine: Engine, settings: Record<string,
           if (CONSTRAINT_WORDS.has(s[k]?.up ?? '') || s[k]?.up === '(') {
             const kind = clause.find((t) => t.up === 'FOREIGN' || t.up === 'CHECK' || t.up === 'UNIQUE' || t.up === 'PRIMARY' || t.up === 'EXCLUDE')
             if ((kind?.up === 'FOREIGN' || kind?.up === 'CHECK') && !clause.some((_, n) => is(clause, n, 'NOT', 'VALID')) && !created.has(lastPart(table))) {
-              hits.push({ rule: 'constraint-scan', line: s[k].line, message: `checks every row of ${table} while writes wait: add it with NOT VALID, then ALTER TABLE ${table} VALIDATE CONSTRAINT … in a later script` })
+              hits.push({ rule: 'constraint-scan', line: s[k].line, message: `checks every row of ${table} while writes wait: add it with NOT VALID, then ALTER TABLE ${table} VALIDATE CONSTRAINT … in a later script`, table })
             }
             continue
           }
@@ -344,7 +366,7 @@ function check(statementsOf: Token[][], engine: Engine, settings: Record<string,
           const notNull = clause.some((t, n) => t.up === 'NOT' && clause[n + 1]?.up === 'NULL')
           const filled = has('DEFAULT') || has('IDENTITY') || has('GENERATED') || clause[1]?.up === 'AS' || /^(SMALL|BIG)?SERIAL\d?$/.test(clause[1]?.up ?? '')
           if (notNull && !filled && !created.has(lastPart(table))) {
-            hits.push({ rule: 'not-null-without-default', line: clause[0].line, message: `adds column ${clause[0].raw} to ${table} as NOT NULL without a default: fails when the table has rows` })
+            hits.push({ rule: 'not-null-without-default', line: clause[0].line, message: `adds column ${clause[0].raw} to ${table} as NOT NULL without a default: fails when the table has rows`, table })
           }
         }
       }
@@ -446,7 +468,7 @@ export function allowsIn(sql: string, file: string, known: Set<string>): Map<str
 }
 
 /** Checks one script's SQL; findings sorted by line. */
-export function lintScript(script: Pick<Script, 'fileName' | 'sql' | 'kind' | 'version' | 'encoding'>, engine: Engine, config: RulesConfig, all: Pick<Script, 'kind' | 'version'>[] = []): Finding[] {
+export function lintScript(script: Pick<Script, 'fileName' | 'sql' | 'kind' | 'version' | 'encoding'>, engine: Engine, config: RulesConfig, all: Pick<Script, 'kind' | 'version'>[] = [], rowsOf: RowsOf = () => undefined): Finding[] {
   const settings = effective(config)
   const hits = check(statements(tokenize(script.sql, engine)), engine, settings)
   if (script.kind === 'versioned' && !all.some((s) => s.kind === 'undo' && s.version?.text !== undefined && sameText(s.version.text, script.version?.text))) {
@@ -469,8 +491,10 @@ export function lintScript(script: Pick<Script, 'fileName' | 'sql' | 'kind' | 'v
   const severityOf = (id: string) => settings[id]?.severity ?? config.custom.find((c) => c.id === id)!.severity
   return hits
     .filter((h) => severityOf(h.rule) !== 'off' && (!RULES[h.rule]?.engine || RULES[h.rule].engine === engine))
+    .map((h) => ({ ...h, rows: h.table === undefined ? undefined : rowsOf(h.table) }))
+    .filter((h) => h.rows === undefined || h.rows >= (settings[h.rule]?.min_rows ?? 0))
     .map((h): Finding => {
-      const f: Finding = { rule: h.rule, severity: severityOf(h.rule) as Finding['severity'], script: script.fileName, line: h.line, message: h.message }
+      const f: Finding = { rule: h.rule, severity: severityOf(h.rule) as Finding['severity'], script: script.fileName, line: h.line, message: h.rows === undefined ? h.message : `${h.message} (it has ${about(h.rows)} rows)` }
       if (allowed.has(h.rule)) f.allowed = allowed.get(h.rule)!
       return f
     })
@@ -495,7 +519,7 @@ export function addedSince(cfg: Config, scripts: Script[], ref: string): Script[
  * Lints the project's versioned and repeatable scripts: all of them, the ones named, or (with
  * `since`, a git ref such as origin/main) the ones that are not on that ref yet.
  */
-export function lint(cfg: Config, opts: { scripts?: string[]; since?: string } = {}): LintReport {
+export function lint(cfg: Config, opts: { scripts?: string[]; since?: string; rowsOf?: RowsOf } = {}): LintReport {
   const all = scan(cfg.migrationsDir())
   let picked = all.filter((s) => s.kind === 'versioned' || s.kind === 'repeatable')
   if (opts.scripts?.length) {
@@ -507,7 +531,7 @@ export function lint(cfg: Config, opts: { scripts?: string[]; since?: string } =
   const engine = cfg.project.engine as Engine
   return summarize(
     picked.map((s) => s.fileName),
-    picked.flatMap((s) => lintScript(s, engine, cfg.rules, all)),
+    picked.flatMap((s) => lintScript(s, engine, cfg.rules, all, opts.rowsOf)),
   )
 }
 

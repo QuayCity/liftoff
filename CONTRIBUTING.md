@@ -44,6 +44,16 @@ export LIFTOFF_TEST_ORACLE=oracle://system:liftoff@localhost:51621/FREEPDB1
 
 The SQLite tests need nothing: they use files in a temporary folder.
 
+`test/tests.test.ts` tests `liftoff test`. For the test frameworks it needs more, and skips what is
+not there (the Versions workflow runs them all):
+
+```sh
+export LIFTOFF_TEST_TSQLT=/path/to/tSQLt         # the unpacked download of tsqlt.org; prepares the server in LIFTOFF_TEST_MSSQL
+export LIFTOFF_TEST_PGTAP=postgres://…           # a PostgreSQL server with the pgtap extension
+export LIFTOFF_TEST_UTPLSQL=oracle://system:…    # an Oracle server with utPLSQL
+export LIFTOFF_TEST_DOTNET=1                     # the .NET SDK is here
+```
+
 | what | where | command |
 | --- | --- | --- |
 | core unit tests | `packages/liftoff` | `npm test` |

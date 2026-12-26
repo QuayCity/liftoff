@@ -7,7 +7,7 @@ import { test } from 'node:test'
 import { Config, init, saveRules, type Engine } from './config.ts'
 import { LiftoffError } from './errors.ts'
 import { parseVersion } from './migration.ts'
-import { lint, lintSarif, lintScript, NO_RULES, parseRules, type RulesConfig } from './rules.ts'
+import { lint, lintSarif, lintScript, NO_RULES, parseRules, type RulesConfig, effective, sizeOf, type TableSize } from './rules.ts'
 
 const v = (text: string) => parseVersion(text)
 /** rule:line for each finding, so a test reads like the expected report */
@@ -249,4 +249,29 @@ test('indexes and constraints that block a busy table', () => {
   const ms = 'CREATE NONCLUSTERED INDEX i ON dbo.orders (a)\nCREATE INDEX j ON dbo.orders (b) WITH (FILLFACTOR = 90, ONLINE = ON (WAIT_AT_LOW_PRIORITY (MAX_DURATION = 1, ABORT_AFTER_WAIT = SELF)))\nCREATE INDEX k ON dbo.orders (c) WITH (ONLINE = OFF)'
   assert.deepEqual(found(ms, 'sqlserver'), [])
   assert.deepEqual(found(ms, 'sqlserver', parseRules({ 'offline-index': 'warn' })), ['offline-index:1', 'offline-index:3'])
+})
+
+test('rules that know the size of a table: the rows in the message, and min_rows', () => {
+  const sizes: TableSize[] = [
+    { schema: 'public', table: 'orders', rows: 41_300_000 },
+    { schema: 'archive', table: 'orders', rows: 12 },
+    { schema: 'public', table: 'Countries', rows: 200 },
+  ]
+  const s = (sql: string) => ({ fileName: 'V1__a.sql', kind: 'versioned' as const, version: undefined, sql })
+  const config = parseRules({ 'blocking-index': { min_rows: 1000 } })
+  const messages = (sql: string, rowsOf?: ReturnType<typeof sizeOf>) => lintScript(s(sql), 'postgresql', config, [], rowsOf).map((f) => f.message)
+  const known = sizeOf(sizes, 'public')
+  assert.match(messages('create index a on orders (id);', known)[0], /orders.*\(it has about 41 million rows\)/)
+  assert.deepEqual(messages('create index a on archive.orders (id);', known), [])
+  assert.deepEqual(messages('create index a on "Countries" (id);', known), [], 'fewer rows than min_rows')
+  assert.equal(messages('create index a on elsewhere (id);', known).length, 1, 'not known: reported')
+  assert.equal(messages('create index a on archive.orders (id);').length, 1, 'without a connection as before')
+  assert.match(messages('drop table "Countries";', known)[0], /drops table Countries \(it has about 200 rows\)/)
+  assert.deepEqual(effective(config)['blocking-index'], { severity: 'warn', min_rows: 1000 })
+  assert.throws(() => parseRules({ 'blocking-index': { min_rows: -1 } }), /min_rows/)
+  assert.throws(() => parseRules({ permissions: { min_rows: 5 } }), /min_rows/)
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lo-minrows-'))
+  init(dir, 'x', 'postgresql')
+  saveRules(dir, config)
+  assert.equal(Config.load(dir).rules.settings['blocking-index'].min_rows, 1000)
 })

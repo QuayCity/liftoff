@@ -15,6 +15,7 @@ import { newProject, type NewProjectAnswers } from './newProject'
 import { registerSchemaModel, type SchemaModelView } from './modelView'
 import { checkRules, Rules } from './rules'
 import { SettingsPanel } from './settingsPanel'
+import { registerTests, type TestsView } from './tests'
 import {
   describe,
   groupProblems,
@@ -44,6 +45,16 @@ class EnvironmentItem extends vscode.TreeItem {
   }
 }
 
+/** `[groups.<name>]`: one row that opens to its environments. */
+class GroupItem extends vscode.TreeItem {
+  constructor(name: string, readonly members: Environment[]) {
+    super(name, vscode.TreeItemCollapsibleState.Collapsed)
+    this.contextValue = 'group'
+    this.iconPath = new vscode.ThemeIcon('server-process')
+    this.description = `group · ${members.length} environment${members.length === 1 ? '' : 's'}`
+  }
+}
+
 class MigrationItem extends vscode.TreeItem {
   constructor(readonly info: MigrationInfo, file: vscode.Uri | undefined, readonly env: Environment) {
     super(info.script, vscode.TreeItemCollapsibleState.None)
@@ -65,7 +76,7 @@ class MessageItem extends vscode.TreeItem {
   }
 }
 
-type Item = EnvironmentItem | MigrationItem | MessageItem
+type Item = GroupItem | EnvironmentItem | MigrationItem | MessageItem
 
 /* ---------- the sidebar and everything that talks to the CLI ---------- */
 
@@ -81,6 +92,8 @@ export class Liftoff implements vscode.TreeDataProvider<Item> {
   schemaModel: SchemaModelView | undefined
   /** the Compare view (compareView.ts) */
   compare: CompareView | undefined
+  /** the Testing view (tests.ts) */
+  tests: TestsView | undefined
   /** the rules on the scripts, as Problems (rules.ts) */
   rules: Rules | undefined
   /** folders with a Flyway config and no liftoff.toml, for the import */
@@ -136,6 +149,7 @@ export class Liftoff implements vscode.TreeDataProvider<Item> {
       }
     }
     void vscode.commands.executeCommand('setContext', 'liftoff.hasProject', this.projectDir !== undefined)
+    void this.tests?.refresh()
     this.changed.fire(undefined)
   }
 
@@ -191,8 +205,15 @@ export class Liftoff implements vscode.TreeDataProvider<Item> {
     if (!item) {
       if (!this.project) return []
       if (!this.project.environments.length) return [new MessageItem('No environments in liftoff.toml yet', 'info')]
-      return this.project.environments.map((e) => new EnvironmentItem(e, this.infos.get(e.name)))
+      const envs = this.project.environments
+      const groups = Object.entries(this.project.groups ?? {})
+      const grouped = new Set(groups.flatMap(([, members]) => members))
+      return [
+        ...groups.map(([name, members]) => new GroupItem(name, envs.filter((e) => members.includes(e.name)))),
+        ...envs.filter((e) => !grouped.has(e.name)).map((e) => new EnvironmentItem(e, this.infos.get(e.name))),
+      ]
     }
+    if (item instanceof GroupItem) return item.members.map((e) => new EnvironmentItem(e, this.infos.get(e.name)))
     if (!(item instanceof EnvironmentItem)) return []
     try {
       const infos = await this.loadEnvironment(item.env.name)
@@ -520,6 +541,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<Liftof
   lo.schemaModel = registerSchemaModel(context, lo)
   lo.compare = registerCompare(context, lo)
   registerDataCompare(context, lo)
+  lo.tests = registerTests(context, lo)
   // Returned for the integration tests.
   return lo
 }

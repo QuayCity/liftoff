@@ -49,6 +49,8 @@ The workflow:
 
 - **On pull requests**: checks that new scripts are numbered after the base branch, and runs
   [the rules](rules.md) on them (`lint --since`).
+- **On pull requests, when the project has [unit tests](tests.md)**: runs them on a throwaway
+  database that it starts for this.
 - **On pushes to main** (`--branch` for another) that change the scripts or `liftoff.toml`:
   deploys to each stage in order, each one waiting for the one before. Per stage: `validate`,
   `check --drift` (stopping on drift, with the HTML report kept as a build artifact), then
@@ -65,6 +67,7 @@ The workflow:
 | `--model check` | pull requests that change `schema-model/` must include the migration script (`check --model`) |
 | `--model generate` | pull requests that change `schema-model/` get the script written and committed to them |
 | `--test-undo` | pull requests also try the undo scripts they add, on a throwaway database (`check --undo`) |
+| `--no-tests` | pull requests do not run the unit tests |
 | `--install <command>` | how the runner installs `liftoff` (default: download the Linux build of the version that wrote the file, and check it against the release's checksums) |
 | `--write`, `--force` | write the file; replace an existing one |
 

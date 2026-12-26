@@ -1,5 +1,5 @@
 import {
-  FileClock, FileCode, FileDiff, GitBranch, GitCommitHorizontal, GitCompare, LayoutDashboard, ListChecks,
+  FileClock, FileCode, FileDiff, FlaskConical, GitBranch, GitCommitHorizontal, GitCompare, LayoutDashboard, ListChecks,
   PanelLeftClose, PanelLeftOpen, Plus, Search, Server, Settings, Workflow, X, type LucideIcon,
 } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
@@ -10,12 +10,12 @@ import { ThemeToggle } from './theme'
 import { AppSettingsButton, UpdateButton } from './update'
 import { AboutButton } from './about'
 
-export const workspaces = ['Overview', 'Changes', 'Environments', 'Compare', 'Scripts', 'Rules', 'Commit', 'History', 'Pipelines'] as const
+export const workspaces = ['Overview', 'Changes', 'Environments', 'Compare', 'Scripts', 'Rules', 'Commit', 'History', 'Pipelines', 'Tests'] as const
 export type Workspace = (typeof workspaces)[number]
 
 const icons: Record<Workspace, LucideIcon> = {
   Overview: LayoutDashboard, Changes: FileDiff, Environments: Server, Compare: GitCompare,
-  Scripts: FileCode, Rules: ListChecks, Commit: GitCommitHorizontal, History: FileClock, Pipelines: Workflow,
+  Scripts: FileCode, Rules: ListChecks, Commit: GitCommitHorizontal, History: FileClock, Pipelines: Workflow, Tests: FlaskConical,
 }
 
 /**

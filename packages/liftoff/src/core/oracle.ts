@@ -217,7 +217,7 @@ export class OracleConn implements Conn {
   }
 
   /** One statement as Oracle takes it (no `;` after SQL, `END;` kept for PL/SQL). */
-  private async statement(sql: string): Promise<void> {
+  private async statement(sql: string): Promise<number> {
     const control = /^\s*(set\s+transaction|commit|rollback)\b/i.exec(sql)?.[1].toLowerCase()
     let r: oracledb.Result<unknown>
     try {
@@ -236,11 +236,16 @@ export class OracleConn implements Conn {
       const detail = errors.map((e) => `line ${String(e[0])}, column ${String(e[1])}: ${String(e[2]).trim()}`).join('\n')
       throw new DbError(`${unit ? `${unit[0].toLowerCase()} ${unit[1]}` : 'the block'} has compile errors${detail ? `:\n${detail}` : ` (${r.warning.message.split('\n')[0]})`}`, String((r.warning as OraError).errorNum ?? ''))
     }
+    return r.rowsAffected ?? 0
   }
 
   /** Statement by statement, as SQL*Plus reads a script. */
   async batch(sql: string): Promise<void> {
     for (const s of splitScript(sql)) await this.statement(s)
+  }
+
+  change(sql: string): Promise<number> {
+    return this.statement(sql)
   }
 
   async script(sql: string): Promise<void> {

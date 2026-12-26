@@ -195,14 +195,25 @@ export class MySqlConn implements Conn {
   }
 
   async batch(sql: string): Promise<void> {
+    await this.timed(sql)
+  }
+
+  /** Rows that are the same after an UPDATE are not counted. */
+  async change(sql: string): Promise<number> {
+    const r = (await this.timed(sql)) as { affectedRows: number; changedRows: number }
+    return /^\s*update\b/i.test(sql) ? r.changedRows : r.affectedRows
+  }
+
+  private async timed(sql: string): Promise<unknown> {
     const { max } = this
     let running = true
+    let result: unknown
     let stopping: Promise<void> | undefined
     // MySQL limits SELECT only, so anything else is stopped from a second connection: again and
     // again, since each time stops one statement and the next one in the batch then starts.
     const timer = max && setTimeout(() => void (stopping = this.stop(max.id, () => running)), max.seconds * 1000)
     try {
-      await this.c.query(sql)
+      ;[result] = await this.c.query(sql)
     } catch (e) {
       if (!stopping) wrap(e)
     } finally {
@@ -213,6 +224,7 @@ export class MySqlConn implements Conn {
     }
     // SLEEP() that is stopped returns 1 instead of failing.
     if (max && stopping) throw tooSlowError(max.seconds)
+    return result
   }
 
   private async stop(id: number, running: () => boolean): Promise<void> {

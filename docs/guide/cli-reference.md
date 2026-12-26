@@ -23,11 +23,11 @@ Flyway-style options (`-url=…`, `-user=…`, `-locations=filesystem:…`) are 
 ## Commands
 
 - **Projects and settings:** [`init`](#init), [`settings`](#settings), [`project`](#project), [`test-connection`](#test-connection), [`create-scratch`](#create-scratch)
-- **Writing migrations:** [`diff`](#diff), [`generate`](#generate), [`add`](#add), [`capture`](#capture), [`model`](#model), [`lint`](#lint)
+- **Writing migrations:** [`diff`](#diff), [`generate`](#generate), [`add`](#add), [`capture`](#capture), [`model`](#model), [`lint`](#lint), [`test`](#test)
 - **Deploying:** [`info`](#info), [`activity`](#activity), [`migrate`](#migrate), [`check`](#check), [`validate`](#validate), [`repair`](#repair), [`undo`](#undo), [`mark-applied`](#mark-applied), [`baseline`](#baseline), [`clean`](#clean)
 - **Existing databases and baselines:** [`adopt`](#adopt), [`squash`](#squash), [`rebaseline`](#rebaseline)
 - **Compare:** [`compare`](#compare), [`snapshot`](#snapshot), [`data-compare`](#data-compare)
-- **Teams and pipelines:** [`renumber`](#renumber), [`ci`](#ci)
+- **Teams and pipelines:** [`renumber`](#renumber), [`ci`](#ci), [`mcp`](#mcp)
 - **Flyway:** [`import-flyway-history`](#import-flyway-history)
 
 ## Projects and settings
@@ -193,6 +193,30 @@ Options:
       --connect-timeout <SECONDS>    Keep trying to connect for this many seconds when the server is not ready yet (an Azure SQL database that wakes up, a failover); 0: try once [default: 60]
 ```
 
+### test
+
+Build the scratch database from the migrations and run the tests in the tests folder on it: tSQLt, pgTAP, utPLSQL, plain SQL and .NET. Exits 19 when a test fails, 20 when one could not run
+
+```
+Usage: liftoff test [OPTIONS]
+
+Options:
+      --scratch <ENV>                Scratch environment to build and test on (default: the first with role "scratch"); never another role
+      --class <NAME>                 Only the test classes with this name (* and ? may be in it)
+      --test <NAME>                  Only the tests with this name (* and ? may be in it)
+      --path <PATH>                  Only the tests in this file or folder
+      --no-rebuild                   Use the scratch database as it is, without running the migrations again
+      --no-dotnet                    Leave the .NET test projects out
+      --check                        Only check that the tests can run here (tSQLt, CLR, extensions, the .NET SDK), and stop
+      --list                         List the test files and the tests in them, and stop
+      --require-tests                Fail (exit 20) when there are no tests
+      --junit <FILE>                 Also write the results as JUnit XML to this file, for CI servers
+      --report <FILE>                Also write a self-contained HTML report to this file
+      --new <KIND>                   Write an example test to start from, and stop: sql, tsqlt, pgtap, utplsql or dotnet
+      --prepare-server               SQL Server: make the server of the scratch database ready for tSQLt, once (its PrepareServer.sql: CLR on, its key trusted; needs CONTROL SERVER), and stop
+      --connect-timeout <SECONDS>    Keep trying to connect for this many seconds when the server is not ready yet (an Azure SQL database that wakes up, a failover); 0: try once [default: 60]
+```
+
 ## Deploying
 
 ### info
@@ -203,6 +227,8 @@ List every migration and its state on the environment
 Usage: liftoff info [OPTIONS]
 
 Options:
+      --parallel <N>                 With a group of environments: how many at the same time [default: 1]
+      --continue-on-error            With a group of environments: go on with the others when one fails
       --connect-timeout <SECONDS>    Keep trying to connect for this many seconds when the server is not ready yet (an Azure SQL database that wakes up, a failover); 0: try once [default: 60]
 ```
 
@@ -226,6 +252,8 @@ Run pending migrations
 Usage: liftoff migrate [OPTIONS]
 
 Options:
+      --parallel <N>                 With a group of environments: how many at the same time [default: 1]
+      --continue-on-error            With a group of environments: go on with the others when one fails
       --out-of-order                 Also run scripts older than the latest applied version
       --target <TARGET>              Stop after this version
       --accept-differences           A database with objects that differ from the baseline script: record the baseline anyway (the differences show up as drift)
@@ -246,6 +274,8 @@ Pre-deploy checks: drift, what the pending scripts change, the dry-run script, a
 Usage: liftoff check [OPTIONS]
 
 Options:
+      --parallel <N>                 With a group of environments: how many at the same time [default: 1]
+      --continue-on-error            With a group of environments: go on with the others when one fails
       --drift                        Compare the environment with what its applied scripts build
       --rules                        The rules (liftoff lint) on the scripts still pending on the environment
       --changes                      What the pending scripts will change
@@ -269,6 +299,8 @@ Check applied scripts against the files: failures, edits, missing files, out-of-
 Usage: liftoff validate [OPTIONS]
 
 Options:
+      --parallel <N>                 With a group of environments: how many at the same time [default: 1]
+      --continue-on-error            With a group of environments: go on with the others when one fails
       --connect-timeout <SECONDS>    Keep trying to connect for this many seconds when the server is not ready yet (an Azure SQL database that wakes up, a failover); 0: try once [default: 60]
 ```
 
@@ -468,10 +500,22 @@ Options:
       --branch <BRANCH>              The branch whose pushes deploy [default: main]
       --no-checks                    Leave out validate and the drift check
       --model <MODEL>                Pull requests and the schema model: off, check (fail when a model change has no migration script) or generate (write it and commit it to the pull request) [default: off]
+      --no-tests                     Pull requests do not run the unit tests (liftoff test); they do when the project has any
       --test-undo                    Pull requests also try the undo scripts they add (check --undo) on a throwaway database
       --install <INSTALL>            Command that installs liftoff on the runner [default: (cd "$(mktemp -d)" && curl -fsSLO https://github.com/QuayCity/liftoff/releases/download/v<this version>/liftoff-linux-x64 && curl -fsSLO https://github.com/QuayCity/liftoff/releases/download/v<this version>/SHA256SUMS && sha256sum --check --ignore-missing SHA256SUMS && $(command -v sudo) install -m 755 liftoff-linux-x64 /usr/local/bin/liftoff)]
       --write                        Write the file where the platform looks for it: .github/workflows/liftoff.yml, azure-pipelines.yml, .gitlab-ci.yml or Jenkinsfile (otherwise print it)
       --force                        Replace an existing workflow file
+      --connect-timeout <SECONDS>    Keep trying to connect for this many seconds when the server is not ready yet (an Azure SQL database that wakes up, a failover); 0: try once [default: 60]
+```
+
+### mcp
+
+Serve the checks of this project to a coding assistant (Model Context Protocol, on stdin and stdout): info, validate, lint, check, diff and generate. Nothing it offers changes a database other than dev and scratch
+
+```
+Usage: liftoff mcp [OPTIONS]
+
+Options:
       --connect-timeout <SECONDS>    Keep trying to connect for this many seconds when the server is not ready yet (an Azure SQL database that wakes up, a failover); 0: try once [default: 60]
 ```
 

@@ -116,6 +116,14 @@ export class SqliteConn implements Conn {
     }
   }
 
+  async change(sql: string): Promise<number> {
+    try {
+      return Number(this.prepare(sql).run().changes)
+    } catch (e) {
+      wrap(e)
+    }
+  }
+
   async script(sql: string): Promise<void> {
     await this.batch(sql)
   }

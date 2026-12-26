@@ -2,6 +2,7 @@
 // (postgres.ts, sqlserver.ts, …) implements the same small set of operations, so the runner
 // (runner.ts) has no engine-specific code. ENGINES lists them; engines.ts has their schema diffs.
 
+import { exec } from 'node:child_process'
 import type { Environment, LockMode } from './config.ts'
 import { configError, connectError, LiftoffError, lockTimeoutError } from './errors.ts'
 import { mysqlNeedsNoTransaction, needsNoTransaction, oracleNeedsNoTransaction, sqliteNeedsNoTransaction, tsqlNeedsNoTransaction } from './migration.ts'
@@ -124,6 +125,8 @@ export interface Conn {
   query(sql: string): Promise<unknown[][]>
   /** A migration script: one batch (PostgreSQL), statement by statement outside a transaction, or GO batches (SQL Server). */
   script(sql: string, transactional: boolean): Promise<void>
+  /** Runs one UPDATE or DELETE (no `;`) and returns how many rows it changed. */
+  change(sql: string): Promise<number>
   /** Stops each statement that `script` runs after this many seconds; undefined: no limit. Missing where the engine cannot. */
   limit?(seconds: number | undefined): Promise<void>
   ensureHistory(schema: string, table: string): Promise<void>
@@ -268,12 +271,38 @@ async function patiently(connect: () => Promise<Conn>): Promise<Conn> {
   }
 }
 
+/** Passwords a `password_command` printed, for a few minutes: a run opens several connections. */
+const printed = new Map<string, { password: string; until: number }>()
+
+/** The environment's password: as it is, or what its `password_command` prints. The output is never shown, also not when it fails. */
+export async function passwordOf(envName: string, env: Environment): Promise<string | undefined> {
+  const command = env.password_command
+  if (command === undefined || env.password !== undefined) return env.password
+  const known = printed.get(command)
+  if (known && known.until > Date.now()) return known.password
+  const failed = (why: string) => connectError(envName, `its password_command ${why}`)
+  const password = await new Promise<string>((resolve, reject) => {
+    const child = exec(command, { timeout: 30_000, windowsHide: true }, (e, stdout, stderr) => {
+      const said = stderr.trim().slice(0, 1000)
+      if (e) reject(failed(`${e.killed ? 'gave no answer in 30 seconds' : `failed (exit code ${e.code})`}${said ? `: ${said}` : ''}`))
+      else resolve(stdout.replace(/\r?\n$/, ''))
+    })
+    child.stdin?.end() // a question it asks fails at once
+  })
+  if (!password) throw failed('printed nothing')
+  if (/[\r\n]/.test(password)) throw failed('printed more than one line; it must print the password only')
+  printed.set(command, { password, until: Date.now() + 5 * 60_000 })
+  return password
+}
+
 /** Opens a connection to an environment, on the engine its URL names. */
 export async function open(envName: string, env: Environment): Promise<Conn> {
   checkVars(envName, env)
+  if (env.password_command !== undefined) env = { ...env, password: await passwordOf(envName, env) }
   try {
     return await patiently(() => engineForUrl(env.url).open(envName, env))
   } catch (e) {
+    if (env.password_command !== undefined) printed.delete(env.password_command) // it may have been changed
     if (env.savedFor === undefined || !(e instanceof LiftoffError) || e.code !== 'LIFTOFF_CONNECT') throw e
     throw new LiftoffError(e.code, e.exitCode, `${e.message}\nThe saved password is for ${env.savedFor}, so it was not used: enter it again for this server in the desktop app, the VS Code settings or liftoff.user.toml`)
   }

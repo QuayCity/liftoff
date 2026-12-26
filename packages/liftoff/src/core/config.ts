@@ -7,6 +7,7 @@ import { parse } from 'smol-toml'
 import { defaultPort } from './connection.ts'
 import { engineById, type EngineId } from './db.ts'
 import { configError } from './errors.ts'
+import { isTracked } from './git.ts'
 import { keychainDelete, keychainEnabled, keychainGet, keychainSet } from './keychain.ts'
 import { effective, NO_RULES, parseRules, RULES, type RulesConfig } from './rules.ts'
 import { writeToml as writeTable } from './toml.ts'
@@ -41,6 +42,8 @@ export type ReferenceTable = {
   where?: string
 }
 
+export type TestSettings = { folder: string; tsqlt?: string }
+
 export type Project = {
   name: string
   engine: string
@@ -58,6 +61,8 @@ export type Environment = {
   url: string
   user?: string
   password?: string
+  /** A command that prints the password (Key Vault, Secrets Manager, …). Never from liftoff.toml: see checkCommands. */
+  password_command?: string
   /** The server a stored password is for (serverOf); once loaded, set only when it is not this one, so the password was left out. */
   savedFor?: string
   role: Role
@@ -107,6 +112,10 @@ export class Config {
   readonly rules: RulesConfig
   /** `[[reference_data]]` */
   referenceData: ReferenceTable[] = []
+  /** `[groups.customers] environments = ["customer-*"]`: names and globs, as written */
+  groups: Record<string, string[]> = {}
+  /** `[test]`: the folder with the tests (liftoff test), and the install script of tSQLt */
+  test: TestSettings = { folder: 'tests' }
   /** --lock-timeout: how many seconds to wait for another run; without it, as long as it takes */
   lockTimeout?: number
   /** --statement-timeout: how many seconds a statement of a script may take; without it, as long as it takes */
@@ -124,7 +133,9 @@ export class Config {
     if (!fs.existsSync(projectPath)) throw configError(`no ${PROJECT_FILE} in ${root}; run \`liftoff init\` first`)
     const table = readTable(projectPath)
     const userPath = path.join(root, USER_FILE)
-    if (fs.existsSync(userPath)) merge(table, readTable(userPath))
+    const user = fs.existsSync(userPath) ? readTable(userPath) : {}
+    checkCommands(root, table, user)
+    merge(table, user)
     if (typeof table.project !== 'object' || table.project === null) throw configError(`${PROJECT_FILE}: missing [project]`)
     const project = toProject(table.project as Record<string, unknown>)
     const environments = new Map<string, Environment>()
@@ -141,8 +152,8 @@ export class Config {
       const server = serverOf(env.url)
       const fromVariable = process.env[`${variablePrefix(name)}PASSWORD`] !== undefined
       if (env.savedFor !== undefined && (fromVariable || env.savedFor === server)) env.savedFor = undefined
-      if (env.savedFor !== undefined) env.password = undefined
-      if (env.password === undefined) {
+      if (env.savedFor !== undefined) env.password = env.password_command = undefined
+      if (env.password === undefined && env.password_command === undefined) {
         const stored = keychainGet(root, name, server)
         env.password = stored.password
         env.savedFor = stored.password === undefined ? (stored.savedFor ?? env.savedFor) : undefined
@@ -161,6 +172,7 @@ export class Config {
         url: anchored(root, url),
         user: process.env[`LIFTOFF_ENV_${m[1]}_USER`],
         password: process.env[`LIFTOFF_ENV_${m[1]}_PASSWORD`],
+        password_command: process.env[`LIFTOFF_ENV_${m[1]}_PASSWORD`] === undefined ? process.env[`LIFTOFF_ENV_${m[1]}_PASSWORD_COMMAND`] : undefined,
         role: role as Role,
         allow_clean: false,
         placeholders: {},
@@ -168,6 +180,8 @@ export class Config {
     }
     const cfg = new Config(root, project, environments, parseRules(table.rules))
     cfg.referenceData = toReferenceData(table.reference_data)
+    cfg.groups = toGroups(table.groups, environments)
+    cfg.test = toTest(table.test)
     return cfg
   }
 
@@ -178,8 +192,19 @@ export class Config {
 
   env(name: string): Environment {
     const e = this.environments.get(name)
-    if (!e) throw configError(`no environment '${name}'; configured: ${this.envNames()}`)
+    if (!e && this.groups[name]) throw configError(`'${name}' is a group of environments; this works on one: ${this.groupMembers(name).join(', ')}`)
+    if (!e) throw configError(`no environment '${name}'; configured: ${this.envNames()}${Object.keys(this.groups).length ? `; groups: ${Object.keys(this.groups).join(', ')}` : ''}`)
     return e
+  }
+
+  /** The environments of a group, in the order it names them; a glob in the order they are listed. */
+  groupMembers(group: string): string[] {
+    const found = this.groups[group].flatMap((p) => {
+      const names = [...this.environments.keys()].filter((n) => glob(p, n))
+      if (!names.length) throw configError(`groups.${group}: no environment '${p}'; configured: ${this.envNames()}`)
+      return names
+    })
+    return [...new Set(found)]
   }
 
   /** The named environment, or the only one when there is exactly one. */
@@ -276,6 +301,27 @@ function toReferenceData(v: unknown): ReferenceTable[] {
   return v.map((t: Record<string, unknown>) => ({ table: str(t.table, 'reference_data.table'), ...(t.where !== undefined && { where: str(t.where, 'reference_data.where') }) }))
 }
 
+function toTest(v: unknown): TestSettings {
+  if (v === undefined) return { folder: 'tests' }
+  if (!isTable(v)) throw configError(`${PROJECT_FILE}: write the settings of the tests as [test]`)
+  const folder = v.folder === undefined ? 'tests' : str(v.folder, 'test.folder')
+  if (!folder.trim() || path.isAbsolute(folder) || folder.split(/[\\/]/).includes('..')) throw configError(`${PROJECT_FILE}: test.folder must be inside the project folder`)
+  return { folder, ...(v.tsqlt !== undefined && { tsqlt: tryInterpolate(str(v.tsqlt, 'test.tsqlt')) }) }
+}
+
+function toGroups(v: unknown, environments: Map<string, Environment>): Record<string, string[]> {
+  if (v === undefined) return {}
+  if (!isTable(v)) throw configError(`${PROJECT_FILE}: write a group as [groups.<name>] with environments = [...]`)
+  return Object.fromEntries(
+    Object.entries(v).map(([name, g]) => {
+      const list = isTable(g) ? g.environments : undefined
+      if (!Array.isArray(list) || !list.length) throw configError(`${PROJECT_FILE}: groups.${name} needs environments = ["…"]`)
+      if (environments.has(name)) throw configError(`${PROJECT_FILE}: '${name}' is both a group and an environment; rename one`)
+      return [name, list.map((e) => str(e, `groups.${name}.environments`))]
+    }),
+  )
+}
+
 function toEnvironment(name: string, t: Record<string, unknown>): Environment {
   const role = t.role === undefined ? 'dev' : t.role
   if (!ROLES.includes(role as Role)) throw configError(`${PROJECT_FILE}: environments.${name}.role must be dev, scratch, test or prod`)
@@ -283,12 +329,21 @@ function toEnvironment(name: string, t: Record<string, unknown>): Environment {
     url: str(t.url, `environments.${name}.url`),
     user: t.user === undefined ? undefined : str(t.user, `environments.${name}.user`),
     password: t.password === undefined ? undefined : str(t.password, `environments.${name}.password`),
+    ...(t.password_command !== undefined && { password_command: str(t.password_command, `environments.${name}.password_command`) }),
     savedFor: typeof t.password_for === 'string' ? t.password_for : undefined,
     role: role as Role,
     allow_clean: t.allow_clean === true,
     placeholders: t.placeholders === undefined ? {} : stringMap(t.placeholders, `environments.${name}.placeholders`),
     order: t.order === undefined ? undefined : orderOf(t.order, name),
   }
+}
+
+/** `password_command` starts a program, so it only counts where a repository cannot put it: not in liftoff.toml, nor in a user file that is in git. */
+function checkCommands(root: string, project: Record<string, unknown>, user: Record<string, unknown>): void {
+  const withCommand = (t: Record<string, unknown>) => Object.entries(isTable(t.environments) ? t.environments : {}).find(([, e]) => isTable(e) && 'password_command' in e)?.[0]
+  const shared = withCommand(project)
+  if (shared) throw configError(`${PROJECT_FILE}: environments.${shared}.password_command starts a program, so it cannot be in the shared file; put it in ${USER_FILE}, or in the variable ${variablePrefix(shared)}PASSWORD_COMMAND`)
+  if (withCommand(user) && isTracked(root, USER_FILE)) throw configError(`${USER_FILE} is in git, so its password_command is not run; take the file out of git (git rm --cached ${USER_FILE}), it is meant for this computer only`)
 }
 
 function orderOf(v: unknown, name: string): number {
@@ -357,7 +412,7 @@ export function saveRules(root: string, rules: RulesConfig): void {
   const t: Record<string, unknown> = {}
   for (const [id, s] of Object.entries(rules.settings)) {
     const builtin = RULES[id]
-    if (s.pattern) t[id] = { severity: s.severity, pattern: s.pattern }
+    if (s.pattern || s.min_rows !== undefined) t[id] = { severity: s.severity, ...(s.pattern && { pattern: s.pattern }), ...(s.min_rows !== undefined && { min_rows: s.min_rows }) }
     else if (!builtin || s.severity !== builtin.severity) t[id] = s.severity
   }
   if (rules.custom.length) t.custom = rules.custom.map((c) => ({ id: c.id, pattern: c.pattern, message: c.message, severity: c.severity }))
@@ -402,6 +457,7 @@ export function saveEnvironment(root: string, name: string, env: Environment, sh
   const t: Record<string, unknown> = { url }
   if (env.user !== undefined) t.user = env.user
   if (password !== undefined && !shared) t.password = password
+  if (password === undefined && store === 'none' && !shared && env.password_command !== undefined) t.password_command = env.password_command
   t.role = env.role
   t.allow_clean = env.allow_clean
   if (Object.keys(env.placeholders).length) t.placeholders = env.placeholders
@@ -420,6 +476,7 @@ export function saveEnvironment(root: string, name: string, env: Environment, sh
     const user = fs.existsSync(userFile) ? readTable(userFile) : {}
     merge(user, { environments: { [name]: { password } } })
     const mine = envTable(user, name)!
+    delete mine.password_command
     if (reference) delete mine.password_for
     else mine.password_for = server
     writeTable(userFile, user)
@@ -476,8 +533,9 @@ function removeUserPassword(root: string, name: string): void {
   if (!fs.existsSync(file)) return
   const table = readTable(file)
   const env = (table.environments as Record<string, Record<string, unknown>> | undefined)?.[name]
-  if (env && 'password' in env) {
+  if (env && ('password' in env || 'password_command' in env)) {
     delete env.password
+    delete env.password_command
     delete env.password_for
     writeTable(file, table)
   }
@@ -512,6 +570,9 @@ export function applyEnvVars(name: string, env: Environment, get: (k: string) =>
   if (url !== undefined) env.url = url
   if (user !== undefined) env.user = user
   if (password !== undefined) env.password = password
+  const command = get(`${prefix}PASSWORD_COMMAND`)
+  if (command !== undefined) env.password_command = command
+  if (password !== undefined) env.password_command = undefined
 }
 
 /**
@@ -658,7 +719,9 @@ function readFiles(root: string): Files {
   const projectPath = path.join(root, PROJECT_FILE)
   if (!fs.existsSync(projectPath)) throw configError(`no ${PROJECT_FILE} in ${root}; run \`liftoff init\` first`)
   const userPath = path.join(root, USER_FILE)
-  return { project: readTable(projectPath), user: fs.existsSync(userPath) ? readTable(userPath) : {} }
+  const files = { project: readTable(projectPath), user: fs.existsSync(userPath) ? readTable(userPath) : {} }
+  checkCommands(root, files.project, files.user)
+  return files
 }
 
 const envTable = (t: Record<string, unknown>, name: string) => (t.environments as Record<string, Record<string, unknown>> | undefined)?.[name]
@@ -676,7 +739,7 @@ function rawEnvironment(files: Files, name: string): Environment | undefined {
 /** Whether a password is stored for the server the environment (as written) names now. */
 function hasPassword(root: string, name: string, e: Environment): boolean {
   const server = serverOf(tryInterpolate(e.url))
-  if (e.password !== undefined && (e.savedFor === undefined || e.savedFor === server)) return true
+  if ((e.password ?? e.password_command) !== undefined && (e.savedFor === undefined || e.savedFor === server)) return true
   return redactUrl(e.url) !== e.url || keychainGet(root, name, server).password !== undefined
 }
 
@@ -734,7 +797,7 @@ export function saveSettings(root: string, change: SettingsChange, useKeychain =
     saveEnvironment(
       root,
       e.name,
-      { url, user: e.user ?? undefined, password, role: e.role, allow_clean: e.allow_clean, placeholders: e.placeholders ?? old?.placeholders ?? {} },
+      { url, user: e.user ?? undefined, password, password_command: old && serverOf(tryInterpolate(old.url)) === serverOf(tryInterpolate(url)) ? old.password_command : undefined, role: e.role, allow_clean: e.allow_clean, placeholders: e.placeholders ?? old?.placeholders ?? {} },
       shared,
       useKeychain,
     )
@@ -748,7 +811,7 @@ export function saveSettings(root: string, change: SettingsChange, useKeychain =
         delete envs[e.name] // now private: out of the shared file entirely
       } else {
         // now shared: the user file keeps only the password saveEnvironment may have put there
-        for (const k of Object.keys(stale)) if (k !== 'password' && k !== 'password_for') delete stale[k]
+        for (const k of Object.keys(stale)) if (!/^password(_for|_command)?$/.test(k)) delete stale[k]
         if (!Object.keys(stale).length) delete envs[e.name]
       }
       writeTable(other, t)

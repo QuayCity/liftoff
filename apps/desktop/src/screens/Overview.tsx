@@ -29,6 +29,11 @@ export function Overview({ projects, onOpen }: { projects: { name: string; path:
   const multi = projects.length > 1
   const key = projects.map((p) => p.path).join('|')
 
+  // A group is one card until it is opened: a database per customer would fill the screen.
+  const [opened, setOpened] = useState<ReadonlySet<string>>(new Set())
+  const toggle = (key: string) => setOpened((o) => new Set(o.has(key) ? [...o].filter((k) => k !== key) : [...o, key]))
+  const shownOf = (p: Loaded) => (p.envs ?? []).filter((e) => !e.groups?.length || e.groups.some((g) => opened.has(`${p.path}/${g}`)))
+
   const load = useCallback(() => {
     setLoaded(null)
     Promise.all(projects.map((p) => api.overview(p.path).then((envs): Loaded => ({ ...p, envs }), (e): Loaded => ({ ...p, error: errorText(e) })))).then(setLoaded)
@@ -68,12 +73,15 @@ export function Overview({ projects, onOpen }: { projects: { name: string; path:
           ) : p.envs?.length === 0 ? (
             <EmptyState icon={ActivityIcon} text="No environments yet, besides scratch ones. Add one in Environments." />
           ) : (
-            <div className="grid grid-cols-[repeat(auto-fill,minmax(14rem,1fr))] gap-3">{p.envs?.map((e) => <EnvCard key={e.name} e={e} heading={multi ? 'h3' : 'h2'} />)}</div>
+            <div className="grid grid-cols-[repeat(auto-fill,minmax(14rem,1fr))] gap-3">
+              {groupsIn(p.envs).map((g) => <GroupCard key={g} name={g} envs={p.envs!.filter((e) => e.groups?.includes(g))} heading={multi ? 'h3' : 'h2'} open={opened.has(`${p.path}/${g}`)} onToggle={() => toggle(`${p.path}/${g}`)} />)}
+              {shownOf(p).map((e) => <EnvCard key={e.name} e={e} heading={multi ? 'h3' : 'h2'} />)}
+            </div>
           )}
         </section>
       ))}
 
-      {single && single.some((e) => e.migrations.length) && <Matrix envs={single} />}
+      {single && shownOf(loaded[0]).some((e) => e.migrations.length) && <Matrix envs={shownOf(loaded[0])} />}
 
       {loaded && (
         <section aria-labelledby="runs-h" className="flex flex-col gap-2">
@@ -114,6 +122,27 @@ export function Overview({ projects, onOpen }: { projects: { name: string; path:
         </section>
       )}
     </div>
+  )
+}
+
+const groupsIn = (envs: EnvironmentOverview[] | undefined) => [...new Set((envs ?? []).flatMap((e) => e.groups ?? []))]
+
+function GroupCard({ name, envs, heading: H, open, onToggle }: { name: string; envs: EnvironmentOverview[]; heading: 'h2' | 'h3'; open: boolean; onToggle: () => void }) {
+  const failed = envs.filter((e) => e.failed).length
+  const unread = envs.filter((e) => e.error).length
+  const waiting = envs.filter((e) => !e.failed && e.pending).length
+  return (
+    <section aria-label={`${name} group`}>
+      <Card className="flex h-full flex-col gap-1.5 p-3">
+        <H className="flex items-center gap-2 text-base font-medium">{name}<Badge>group</Badge></H>
+        <p className="text-lg">{plural(envs.length, 'environment')}</p>
+        {failed > 0 && <p className="text-sm text-danger">{failed} with a failed script</p>}
+        {unread > 0 && <p className="text-sm text-danger">{unread} can't be read</p>}
+        {waiting > 0 && <p className="text-sm text-warning">{waiting} with scripts waiting</p>}
+        {!failed && !unread && !waiting && <p className="text-sm text-success">All up to date</p>}
+        <div className="mt-auto"><Button size="sm" variant="ghost" aria-expanded={open} aria-label={`${open ? 'Hide' : 'Show'} the environments of ${name}`} onClick={onToggle}>{open ? 'Hide' : 'Show'}</Button></div>
+      </Card>
+    </section>
   )
 }
 

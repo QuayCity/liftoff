@@ -3,11 +3,11 @@
 
 import type { Config } from './config.ts'
 import type { Change } from './changes.ts'
-import { open } from './db.ts'
+import { open, type EngineName } from './db.ts'
 import { diffSchemas, modelOf, notComparedBetween, rebuildScratch, scratchEnv } from './diff.ts'
 import { configError, LiftoffError } from './errors.ts'
 import { compareVersions, parseVersion, sameVersion, scan } from './migration.ts'
-import { addedSince, FINDINGS_CSS, findingsHtml, lint, type LintReport } from './rules.ts'
+import { addedSince, FINDINGS_CSS, findingsHtml, lint, sizeOf, type LintReport, type RowsOf } from './rules.ts'
 import * as runner from './runner.ts'
 
 export type CheckOptions = { drift?: boolean; changes?: boolean; dryRun?: boolean; rules?: boolean; undo?: boolean; /** with `undo`: the scripts not on this git branch or commit, instead of the pending ones */ since?: string }
@@ -117,12 +117,34 @@ export async function check(cfg: Config, envName: string | undefined, scratch: s
   }
   if (opts.rules) {
     const pending = (await runner.info(cfg, name)).filter((i) => i.state === 'pending' || i.state === 'outdated').map((i) => i.script)
-    report.rules = pending.length ? lint(cfg, { scripts: pending }) : { scripts: [], findings: [], errors: 0, warnings: 0 }
+    report.rules = pending.length ? lint(cfg, { scripts: pending, rowsOf: await tableSizes(cfg, name, log) }) : { scripts: [], findings: [], errors: 0, warnings: 0 }
     log('info', `Rules: ${report.rules.errors} error(s), ${report.rules.warnings} warning(s) in ${report.rules.scripts.length} pending script(s)`)
   }
   if (opts.undo) report.undo = await checkUndo(cfg, name, scratch, opts.since, log)
   if (opts.dryRun) report.dry_run_sql = (await runner.migrate(cfg, name, { dryRun: true }, log)).dry_run_sql
   return report
+}
+
+/** Schema, table and about how many rows, as the catalog has them: nothing is counted. SQLite has no such thing. */
+const SIZES: Partial<Record<EngineName, string>> = {
+  PostgreSQL: "SELECT n.nspname, c.relname, c.reltuples::bigint FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('r', 'p') AND c.reltuples >= 0 AND n.nspname NOT IN ('pg_catalog', 'information_schema')",
+  'SQL Server': 'SELECT s.name, t.name, SUM(p.rows) FROM sys.tables t JOIN sys.schemas s ON s.schema_id = t.schema_id JOIN sys.partitions p ON p.object_id = t.object_id AND p.index_id IN (0, 1) GROUP BY s.name, t.name',
+  MySQL: "SELECT table_schema, table_name, table_rows FROM information_schema.tables WHERE table_schema = DATABASE() AND table_type = 'BASE TABLE' AND table_rows IS NOT NULL",
+  Oracle: 'SELECT USER, table_name, num_rows FROM user_tables WHERE num_rows IS NOT NULL',
+}
+
+/** How big the tables are, for the rules; a login that cannot see it gets the rules without sizes. */
+async function tableSizes(cfg: Config, name: string, log: runner.Log): Promise<RowsOf | undefined> {
+  const c = await open(name, cfg.env(name))
+  try {
+    const rows = SIZES[c.engine] ? await c.query(SIZES[c.engine]!) : []
+    return sizeOf(rows.map((r) => ({ schema: String(r[0]), table: String(r[1]), rows: Number(r[2]) })), cfg.historySchema())
+  } catch (e) {
+    log('warn', `the size of the tables could not be read: ${e instanceof Error ? e.message : e}`)
+    return undefined
+  } finally {
+    await c.close()
+  }
 }
 
 /**
@@ -192,7 +214,7 @@ async function checkUndo(cfg: Config, name: string, scratch: string | undefined,
   return report
 }
 
-const esc = (s: string) => s.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;')
+export const esc = (s: string) => s.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;')
 
 /** A self-contained HTML record of a check (no scripts, no external files), for audits and reviews. */
 export function reportHtml(r: CheckReport, project: string, generatedAt: string): string {

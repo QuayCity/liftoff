@@ -256,3 +256,8 @@ test('conditions and a time limit in a script', () => {
   assert.throws(() => one('V1__a.sql', '-- liftoff:timeout soon\n'), /10m/)
   assert.deepEqual(['90', '90s', '2m', '1h', '0', '1.5'].map(parseSeconds), [90, 90, 120, 3600, undefined, undefined])
 })
+
+test('GO after a name with an apostrophe or a quote in it', () => {
+  const sql = "CREATE PROCEDURE a.[test it's ]] so] AS SELECT 1\nGO\nCREATE TABLE \"o'x\" (id int) -- isn't [this\nGO\nSELECT '[', '\"'\nGO\n"
+  assert.equal(splitBatches(sql).length, 3)
+})

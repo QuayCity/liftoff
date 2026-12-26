@@ -355,6 +355,33 @@ between two `GO` lines on SQL Server, and between two `DELIMITER` lines on MySQL
 stop a statement; LiftOff warns and runs without the limit. MySQL and Oracle commit each `ALTER` or
 `CREATE` at once, so what ran before the limit stays there.
 
+## Big changes in batches
+
+One `UPDATE` of ten million rows locks them all and fills the log. This script does it 5000 rows at
+a time, each in its own transaction, with a pause so others get their turn:
+
+```sql
+-- liftoff:batch 5000 pause 2s
+UPDATE TOP (5000) dbo.orders SET currency = 'EUR' WHERE currency IS NULL;
+```
+
+You write the statement with its own limit, the way your engine does that:
+
+| engine | statement |
+| --- | --- |
+| SQL Server | `UPDATE TOP (5000) orders SET … WHERE …` |
+| MySQL | `UPDATE orders SET … WHERE … LIMIT 5000` |
+| Oracle | `UPDATE orders SET … WHERE … AND ROWNUM <= 5000` |
+| PostgreSQL, SQLite | `UPDATE orders SET … WHERE id IN (SELECT id FROM orders WHERE … LIMIT 5000)` |
+
+LiftOff repeats it until it changes no more rows. For that to end, a row that is done must not match
+again. So the script must be one `UPDATE` or `DELETE` with a `WHERE`, and an `UPDATE` must set a
+column that its `WHERE` looks at. Otherwise `migrate` refuses before it runs anything. It works in
+versioned scripts only.
+
+If it stops halfway, what is done stays done. After `repair`, the next `migrate` goes on with the
+rows that are left.
+
 ## Topics
 
 A topic says what a script belongs to: a ticket, a feature, a release.

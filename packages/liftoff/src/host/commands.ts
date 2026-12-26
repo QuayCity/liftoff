@@ -19,6 +19,7 @@ import * as flyway from '../core/flyway.ts'
 import * as git from '../core/git.ts'
 import { misnamedNote, scan, versionNote } from '../core/migration.ts'
 import * as model from '../core/model.ts'
+import * as tests from '../core/tests.ts'
 import * as rules from '../core/rules.ts'
 import * as runner from '../core/runner.ts'
 import { createSample } from '../core/sample.ts'
@@ -59,7 +60,7 @@ function view(cfg: Config) {
     environments: [...cfg.environments].map(([name, e]) => {
       const w = written.get(name)
       // Not in the files: the environment comes from LIFTOFF_ENV_<NAME>_* variables only.
-      if (!w) return { name, role: e.role, url: redactUrl(e.url), user: e.user ?? null, has_password: e.password !== undefined || redactUrl(e.url) !== e.url, allow_clean: e.allow_clean, shared: false }
+      if (!w) return { name, role: e.role, url: redactUrl(e.url), user: e.user ?? null, has_password: (e.password ?? e.password_command) !== undefined || redactUrl(e.url) !== e.url, allow_clean: e.allow_clean, shared: false }
       return { name, role: w.role, url: w.url, user: w.user, has_password: w.has_password, allow_clean: w.allow_clean, shared: w.shared }
     }),
   }
@@ -124,7 +125,7 @@ function draftToTest(root: string, name: string | undefined, typed: Environment)
     if (saved && written && env.url === written.url) env.url = saved.url
     env.url = interpolate(env.url)
     if (saved && env.password === undefined) {
-      if (serverOf(env.url) === serverOf(saved.url)) Object.assign(env, { password: saved.password, savedFor: saved.savedFor })
+      if (serverOf(env.url) === serverOf(saved.url)) Object.assign(env, { password: saved.password, password_command: saved.password_command, savedFor: saved.savedFor })
       else if (saved.password !== undefined) env.savedFor = serverOf(saved.url)
     }
   }
@@ -145,7 +146,7 @@ async function serverInfo(name: string, env: Environment) {
 function rulesView(cfg: Config) {
   const eff = rules.effective(cfg.rules)
   return {
-    builtin: Object.entries(rules.RULES).map(([id, r]) => ({ id, help: r.help, engine: r.engine ?? null, default: r.severity, needs_pattern: !!r.needsPattern, severity: eff[id].severity, pattern: eff[id].pattern ?? null })),
+    builtin: Object.entries(rules.RULES).map(([id, r]) => ({ id, help: r.help, engine: r.engine ?? null, default: r.severity, needs_pattern: !!r.needsPattern, sized: !!r.sized, min_rows: eff[id].min_rows ?? null, severity: eff[id].severity, pattern: eff[id].pattern ?? null })),
     custom: cfg.rules.custom,
   }
 }
@@ -332,7 +333,18 @@ export const commands: Record<string, (a: Args, h: Host) => unknown> = {
     return rulesView(load(a.path))
   },
   lint: (a) => rules.lint(load(a.path)),
-  ci_workflow: (a) => ci.workflow(load(a.path), a.options as ci.CiOptions),
+  /* Unit tests (liftoff test): the files, a run, and an example to start from */
+  tests_files: (a) => {
+    const cfg = load(a.path)
+    return { folder: cfg.test.folder, kinds: tests.kindsFor(cfg.project.engine), files: tests.scanTests(cfg).map((f) => ({ file: f.file, kind: f.kind })) }
+  },
+  tests_run: (a, h) => tests.run(load(a.path), { class: a.class as string | undefined, test: a.test as string | undefined, ...(b(a, 'withoutDotnet') && { kinds: ['sql', 'tsqlt', 'pgtap', 'utplsql'] }) }, h.log),
+  tests_prepare: (a, h) => tests.prepareServer(load(a.path), {}, h.log),
+  tests_new: (a) => tests.newTest(load(a.path), s(a, 'kind')),
+  ci_workflow: (a) => {
+    const cfg = load(a.path)
+    return ci.workflow(cfg, { ...(a.options as ci.CiOptions), tests: tests.testKinds(cfg) })
+  },
   ci_write: (a) => ci.write(load(a.path), s(a, 'yaml'), b(a, 'overwrite'), a.platform as ci.Platform),
 
 }

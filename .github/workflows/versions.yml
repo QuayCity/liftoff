@@ -75,6 +75,53 @@ jobs:
           esac
           node --test --test-concurrency=1 $(printf 'test/%s.test.ts ' $tests)
 
+  frameworks:
+    name: Unit test frameworks
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+        working-directory: packages/liftoff
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: packages/liftoff/package-lock.json
+      - run: npm ci
+      - name: Download tSQLt and utPLSQL, and check them
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL -o tsqlt.zip 'https://tsqlt.org/download/tsqlt/?version=1-0-8083-3529'
+          curl -fsSL -o ut.zip https://github.com/utPLSQL/utPLSQL/releases/download/v3.2.4/utPLSQL.zip
+          echo 'af841f357dd9189f8b197c34c5014fe0dbabd3be34b024ed46967dafe13d4f50  tsqlt.zip' | sha256sum -c
+          echo '0563d50d19623e96bc26e7586e5900c81e4f4aa78773b51ad947ae9997efd225  ut.zip' | sha256sum -c
+          python3 -m zipfile -e tsqlt.zip tsqlt
+          python3 -m zipfile -e ut.zip ut
+          chmod -R a+rwX ut
+      - name: Start the databases with their frameworks
+        run: |
+          docker run -d --name ms -e ACCEPT_EULA=Y -e MSSQL_PID=Developer -e 'MSSQL_SA_PASSWORD=Liftoff!2026' -p 51433:1433 mcr.microsoft.com/mssql/server:2022-latest
+          docker run -d --name pg -e POSTGRES_PASSWORD=liftoff -p 55432:5432 postgres:16
+          docker run -d --name ora -e ORACLE_PASSWORD=liftoff -p 51621:1521 -v "$RUNNER_TEMP/ut/utPLSQL:/ut" gvenzl/oracle-free:23-slim-faststart
+          wait_for() { for _ in $(seq 1 120); do "$@" > /dev/null 2>&1 && return; sleep 2; done; exit 1; }
+          wait_for docker exec pg pg_isready -h 127.0.0.1 -U postgres
+          docker exec pg sh -c 'apt-get update -qq && apt-get install -y -qq postgresql-16-pgtap' > /dev/null
+          docker exec pg psql -U postgres -c 'create database shop_scratch'
+          wait_for docker exec ms /opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P 'Liftoff!2026' -Q 'select 1'
+          wait_for docker exec ora healthcheck.sh
+          docker exec -w /ut/source ora bash -c 'sqlplus -s "sys/liftoff@//localhost/FREEPDB1 as sysdba" @install_headless.sql ut3 Liftoff_2026 users < /dev/null' > /dev/null
+      - name: Run the tests
+        env:
+          LIFTOFF_TEST_MSSQL: sqlserver://localhost:51433;encrypt=true;trustServerCertificate=true;user=sa;password=Liftoff!2026
+          LIFTOFF_TEST_PG: postgres://postgres:liftoff@localhost:55432
+          LIFTOFF_TEST_PGTAP: postgres://postgres:liftoff@localhost:55432
+          LIFTOFF_TEST_ORACLE: oracle://system:liftoff@localhost:51621/FREEPDB1
+          LIFTOFF_TEST_UTPLSQL: oracle://system:liftoff@localhost:51621/FREEPDB1
+          LIFTOFF_TEST_DOTNET: '1'
+        run: LIFTOFF_TEST_TSQLT="$RUNNER_TEMP/tsqlt" node --test test/tests.test.ts
+
   upgrade:
     name: Databases deployed with earlier releases
     runs-on: ubuntu-latest

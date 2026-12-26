@@ -300,3 +300,153 @@ test('the CI contract', { skip: !base && 'set LIFTOFF_TEST_PG' }, async () => {
   assert.deepEqual([r.code, json(r).error.code], [12, 'LIFTOFF_NOT_BASELINED'], r.stderr)
   assert.equal(liftoff(dir, ['-e', 'test', 'migrate', '--allow-non-empty']).code, 0)
 })
+
+test('a group of environments: in turn or side by side, one summary, one exit code', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lo-group-'))
+  init(dir, 'shop', 'sqlite')
+  const names = ['customer-a', 'customer-b', 'customer-c']
+  fs.appendFileSync(path.join(dir, 'liftoff.toml'), `${[...names, 'other'].map((n) => `\n[environments.${n}]\nurl = "sqlite:${n}.db"\nrole = "test"\n`).join('')}
+[environments.scratch]\nurl = "sqlite:scratch.db"\nrole = "scratch"\n
+[groups.customers]\nenvironments = ["customer-*"]\n[groups.all]\nenvironments = ["other", "customers"]\n[groups.some]\nenvironments = ["other", "customer-?"]\n`)
+  const script = (name: string, sql: string) => fs.writeFileSync(path.join(dir, 'migrations', name), sql)
+  script('V0001__a.sql', 'create table a (id integer primary key);\n')
+  const states = (r: { stdout: string; stderr: string }) => json(r).result.environments.map((e: { environment: string; ok: boolean }) => [e.environment, e.ok])
+
+  let r = liftoff(dir, ['-e', 'customers', 'info', '--output-type', 'json'])
+  assert.equal(r.code, 0, r.stderr)
+  assert.deepEqual(states(r), names.map((n) => [n, true]))
+  assert.equal(json(r).result.environments[1].result[0].state, 'pending')
+
+  // Stops at the first failure: customer-b already has the table.
+  script('V0002__b.sql', 'create table b (id integer primary key);\n')
+  assert.equal(liftoff(dir, ['-e', 'customer-b', 'migrate', '--target', '1']).code, 0)
+  spawnSync(process.execPath, ['-e', "new (require('node:sqlite').DatabaseSync)('customer-b.db').exec('create table b (id int)')"], { cwd: dir })
+  r = liftoff(dir, ['-e', 'customers', 'migrate', '--output-type', 'json'])
+  assert.equal(r.code, 11, r.stderr)
+  assert.deepEqual(states(r), [['customer-a', true], ['customer-b', false]])
+  assert.deepEqual(json(r).result.not_run, ['customer-c'])
+  assert.equal(json(r).error.code, 'LIFTOFF_MIGRATION_FAILED')
+  assert.match(json(r).error.message, /1 of 3.*customer-b/)
+  assert.match(r.stderr, /\[customer-a\] Applied V0001__a\.sql/)
+  // Or goes on with the others.
+  r = liftoff(dir, ['-e', 'customers', 'migrate', '--continue-on-error', '--parallel', '3'])
+  assert.equal(r.code, 11, r.stderr)
+  assert.match(r.stdout, /customer-a +ok/)
+  assert.match(r.stdout, /customer-b +FAILED.*V0002__b\.sql/)
+  assert.match(r.stdout, /customer-c +ok/)
+  assert.equal(liftoff(dir, ['-e', 'customer-c', 'validate']).code, 0)
+
+  // A check has its report per environment, and its own exit code.
+  assert.equal(liftoff(dir, ['-e', 'other', 'migrate']).code, 0)
+  spawnSync(process.execPath, ['-e', "new (require('node:sqlite').DatabaseSync)('customer-c.db').exec('create table by_hand (id int)')"], { cwd: dir })
+  r = liftoff(dir, ['-e', 'some', 'check', '--drift', '--continue-on-error', '--report', 'report.html', '--output-type', 'json'])
+  assert.equal(r.code, 13, r.stderr)
+  assert.deepEqual(states(r), [['other', true], ['customer-a', true], ['customer-b', false], ['customer-c', false]])
+  assert.equal(json(r).result.environments[3].result.drift.length, 1, 'the report comes with the failure')
+  assert.ok(fs.existsSync(path.join(dir, 'report-customer-a.html')) && !fs.existsSync(path.join(dir, 'report.html')))
+
+  const refused = (args: string[], message: RegExp) => {
+    const x = liftoff(dir, args)
+    assert.equal(x.code, 2, x.stderr)
+    assert.match(x.stderr, message)
+  }
+  refused(['-e', 'customers', 'check', '--parallel', '2'], /scratch database.*one at a time/)
+  refused(['-e', 'customers', 'undo'], /'customers' is a group/)
+  refused(['-e', 'customer-a', 'info', '--parallel', '2'], /goes with a group/)
+  refused(['-e', 'customers', 'info', '--parallel', '0'], /--parallel/)
+  refused(['-e', 'all', 'info'], /groups\.all.*'customers'/)
+  refused(['-e', 'nothing', 'info'], /groups: customers/)
+})
+
+test('liftoff mcp: the checks as tools for a coding assistant, without connection details', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lo-mcp-'))
+  init(dir, 'shop', 'sqlite')
+  fs.appendFileSync(path.join(dir, 'liftoff.toml'), `
+[environments.dev]\nurl = "sqlite:dev.db"\nrole = "dev"
+[environments.scratch]\nurl = "sqlite:scratch.db"\nrole = "scratch"
+[environments.live]\nurl = "postgres://boss:hunter2222@db.internal.invalid:5432/live"\nrole = "prod"\n`)
+  fs.writeFileSync(path.join(dir, 'migrations', 'V0001__a.sql'), 'create table a (id integer primary key);\n')
+  spawnSync(process.execPath, ['-e', "new (require('node:sqlite').DatabaseSync)('dev.db').exec('create table a (id integer primary key); create table b (id integer primary key)')"], { cwd: dir })
+  const call = (id: number, name: string, args: object = {}) => ({ jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args } })
+  const lines = [
+    { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '1' } } },
+    { jsonrpc: '2.0', method: 'notifications/initialized' },
+    { jsonrpc: '2.0', id: 2, method: 'tools/list' },
+    call(3, 'project'),
+    call(4, 'info', { environment: 'scratch' }),
+    call(5, 'generate', { description: 'add b' }),
+    call(6, 'info', { environment: 'live' }),
+    call(7, 'migrate', { environment: 'live' }),
+    call(8, 'lint', { nonsense: true }),
+    { jsonrpc: '2.0', id: 9, method: 'ping' },
+    { jsonrpc: '2.0', id: 10, method: 'resources/list' },
+    call(11, 'check', { environment: 'live', drift: 'yes' }),
+  ]
+  const r = liftoff(dir, ['mcp', '--connect-timeout', '0'], { input: `${lines.map((l) => JSON.stringify(l)).join('\n')}\nnot json\n` })
+  assert.equal(r.code, 0, r.stderr)
+  const answers = r.stdout.split('\n').filter(Boolean).map((l) => JSON.parse(l))
+  const of = (id: number | null) => answers.find((a) => a.id === id)
+  assert.equal(answers.length, 12, 'one answer per request, none for a notification')
+  assert.equal(of(1).result.protocolVersion, '2025-06-18')
+  assert.equal(of(1).result.serverInfo.name, 'liftoff')
+  const tools = of(2).result.tools.map((t: { name: string }) => t.name)
+  assert.deepEqual(tools.filter((t: string) => /migrate|undo|clean|repair|baseline|settings/.test(t)), [], 'nothing that changes a real database')
+  for (const t of ['project', 'info', 'validate', 'lint', 'check', 'diff', 'generate', 'test']) assert.ok(tools.includes(t), t)
+  const text = (id: number) => of(id).result.content[0].text as string
+  assert.match(text(3), /live +prod/)
+  assert.match(text(4), /0001.*pending/)
+  assert.match(text(5), /Wrote .*V0002__add_b\.sql/)
+  assert.ok(fs.existsSync(path.join(dir, 'migrations', 'V0002__add_b.sql')))
+  assert.equal(of(6).result.isError, true)
+  assert.match(text(6), /could not connect to 'live'/)
+  assert.equal(of(7).error.code, -32602)
+  assert.match(of(8).error.message, /nonsense/)
+  assert.deepEqual(of(9).result, {})
+  assert.equal(of(10).error.code, -32601)
+  assert.equal(of(11).error.code, -32602, 'drift is true or false')
+  assert.equal(of(null).error.code, -32700)
+  assert.doesNotMatch(r.stdout, /hunter2222|db\.internal|postgres:\/\//)
+})
+
+test('liftoff test: exit codes, JUnit and HTML, an example to start with, and no silent pass', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lo-test-'))
+  init(dir, 'shop', 'sqlite')
+  fs.appendFileSync(path.join(dir, 'liftoff.toml'), `\n[environments.scratch]\nurl = "sqlite:scratch.db"\nrole = "scratch"\n`)
+  fs.writeFileSync(path.join(dir, 'migrations', 'V0001__a.sql'), 'create table a (id integer primary key);\n')
+  let r = liftoff(dir, ['test'])
+  assert.equal(r.code, 0, r.stderr)
+  assert.match(r.stdout, /no tests in tests/i)
+  assert.equal(liftoff(dir, ['test', '--require-tests']).code, 20)
+
+  r = liftoff(dir, ['test', '--new', 'sql'])
+  assert.equal(r.code, 0, r.stderr)
+  assert.ok(fs.existsSync(path.join(dir, 'tests', 'example.sql')))
+  assert.equal(liftoff(dir, ['test', '--new', 'sql']).code, 2, 'never over a file that is there')
+  assert.equal(liftoff(dir, ['test', '--new', 'tsqlt']).code, 2, 'not for this engine')
+  r = liftoff(dir, ['test'])
+  assert.equal(r.code, 0, r.stdout + r.stderr)
+  assert.match(r.stdout, /1 passed/)
+
+  fs.mkdirSync(path.join(dir, 'tests', 'a'))
+  fs.writeFileSync(path.join(dir, 'tests', 'a', 'wrong & <odd>.sql'.replace(/[<>]/g, '')), "insert into a values (1);\n-- liftoff:expect select count(*) = 2 from a where '<' <> '&'\n")
+  r = liftoff(dir, ['test', '--junit', 'out.xml', '--report', 'out.html', '--output-type', 'json'])
+  assert.equal(r.code, 19)
+  const j = JSON.parse(r.stdout)
+  assert.deepEqual([j.result.passed, j.result.failed, j.error.code], [1, 1, 'LIFTOFF_TEST_FAILED'])
+  const junit = fs.readFileSync(path.join(dir, 'out.xml'), 'utf8')
+  assert.match(junit, /<testsuites tests="2" failures="1" errors="0" skipped="0"/)
+  assert.match(junit, /<testcase classname="a" name="wrong &amp; odd" time="[\d.]+" file="tests\/a\/wrong &amp; odd\.sql" line="2">\s*<failure message="expected: [^"]*&lt;[^"]*&amp;/)
+  assert.match(fs.readFileSync(path.join(dir, 'out.html'), 'utf8'), /1 failed[\s\S]*wrong &amp; odd/)
+  assert.equal(liftoff(dir, ['test', '--class', 'tests', '--no-rebuild']).code, 0)
+  assert.deepEqual(JSON.parse(liftoff(dir, ['test', '--list', '--output-type', 'json']).stdout).result.files, [
+    { file: 'tests/a/wrong & odd.sql', kind: 'sql', tests: [{ class: 'a', test: 'wrong & odd', line: 1 }] },
+    { file: 'tests/example.sql', kind: 'sql', tests: [{ class: 'tests', test: 'example', line: 1 }] },
+  ])
+  assert.equal(liftoff(dir, ['test', '--test', 'nothing*']).code, 20, 'a name that matches no test ran nothing')
+
+  fs.writeFileSync(path.join(dir, 'tests', 'a', 'cannot.sql'), 'commit;\n')
+  r = liftoff(dir, ['test'])
+  assert.equal(r.code, 20)
+  assert.match(r.stdout, /ERROR +a \/ cannot.*tests\/a\/cannot\.sql:1/)
+  assert.equal(liftoff(dir, ['test', '--check']).code, 0)
+})

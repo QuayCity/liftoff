@@ -5,6 +5,22 @@ workflow publishes that section as the release notes (the desktop app shows them
 What's new) and refuses a tag without one. Keep each list item on one line, and use only
 headings, list items and bold: the app shows nothing else.
 
+## 0.9.0
+
+### New
+- **Unit tests for your database**: put them in the tests folder and run liftoff test. It builds the scratch database from your scripts and runs tSQLt, plain SQL, pgTAP, utPLSQL and .NET tests on it, with JUnit and HTML results. liftoff test --check says whether they can run here, and --new writes an example. Exit code 19 is a failed test, 20 one that could not run.
+- **tSQLt in particular**: LiftOff installs it on the scratch database from the script in your project, checks CLR and the rights it needs, can prepare the server, and accepts files with one test each. It never ends up in a migration or a comparison.
+- **A Tests screen in the desktop app, and your tests in the Testing view of VS Code.**
+- **Pipelines run the tests on pull requests**: liftoff ci adds them when the project has any. Write the file again to get this (liftoff ci --write --force).
+- **Groups of environments**: name the databases of all your customers once ([groups.customers]) and migrate, check, validate or list them together, with --parallel and --continue-on-error. A group is one row in the desktop app and VS Code.
+- **Passwords from a vault**: password_command runs a command that prints the password, for Azure Key Vault, AWS Secrets Manager, HashiCorp Vault and others. Only from your own settings, never from the project's.
+- **Big updates in batches**: -- liftoff:batch 5000 pause 2s repeats an UPDATE or DELETE until no rows are left, each time in its own transaction.
+- **Rules that know how big a table is**: min_rows on a rule leaves small tables alone, and check says how many rows a table has.
+- **liftoff mcp**: the checks of a project as tools for a coding assistant. It cannot deploy, and never sees a connection.
+
+### Fixed
+- **SQL Server: GO after a name with an apostrophe**, such as [test it's right], was not seen, so the script failed with "Incorrect syntax near GO".
+
 ## 0.8.1
 
 ### New
