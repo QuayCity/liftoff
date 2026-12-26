@@ -5,7 +5,8 @@ import * as path from 'node:path'
 import { createRequire } from 'node:module'
 import { test } from 'node:test'
 import { applyEnvVars, compares, Config, glob, init, interpolate, orderEnvironments, PROJECT_FILE, readSettings, redactUrl, saveEnvironment, saveSettings, serverOf, splitPassword, USER_FILE, type Environment, type Project } from './config.ts'
-import { open } from './db.ts'
+import { open, passwordOf } from './db.ts'
+import { execFileSync } from 'node:child_process'
 import { keychainDelete } from './keychain.ts'
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'lo-cfg-'))
@@ -295,4 +296,84 @@ test('saving keeps the comments in both files, and leaves no temporary file behi
   assert.match(fs.readFileSync(path.join(dir, PROJECT_FILE), 'utf8'), /# the shared test database\n\[environments\.test\]\nurl = "postgres:\/\/db\/test" # read only\n/)
   assert.match(fs.readFileSync(path.join(dir, USER_FILE), 'utf8'), /^# mine\n[^]*mine2/)
   assert.deepEqual(fs.readdirSync(dir).filter((f) => f.includes('tmp')), [])
+})
+
+test('password_command: only from the user file or a variable, run when connecting, never shown', async () => {
+  const dir = tmp()
+  init(dir, 'shop', 'postgresql')
+  const project = path.join(dir, PROJECT_FILE)
+  const user = path.join(dir, USER_FILE)
+  fs.appendFileSync(project, '\n[environments.test]\nurl = "postgres://app@127.0.0.1:1/shop"\nrole = "test"\n')
+  // Counts how often it runs, and prints the password it is told.
+  const program = path.join(dir, 'secret.cjs')
+  const runs = path.join(dir, 'runs')
+  fs.writeFileSync(program, "require('fs').appendFileSync(process.argv[2], 'x'); console.log(process.argv[3])")
+  const command = (word: string) => `node "${program}" "${runs}" ${word}`
+  const write = (extra: string) => fs.writeFileSync(user, `[environments.test]\n${extra}\n`)
+  const env = () => Config.load(dir).env('test')
+  const timesRun = () => (fs.existsSync(runs) ? fs.readFileSync(runs, 'utf8').length : 0)
+
+  write(`password_command = '${command('s3cret')}'`)
+  assert.equal(env().password, undefined, 'not run to read the settings')
+  assert.equal(readSettings(dir).environments[0].has_password, true)
+  assert.equal(timesRun(), 0)
+  assert.equal(await passwordOf('test', env()), 's3cret')
+  assert.equal(await passwordOf('test', env()), 's3cret')
+  assert.equal(timesRun(), 1, 'kept for a few minutes')
+  // A failed connection asks again the next time: the password may have been changed.
+  await assert.rejects(open('test', env()), /ECONNREFUSED/)
+  await passwordOf('test', env())
+  assert.equal(timesRun(), 2)
+
+  // A variable with the password wins; one with the command works too.
+  process.env.LIFTOFF_ENV_TEST_PASSWORD = 'typed'
+  try {
+    assert.equal(env().password_command, undefined)
+    assert.equal(await passwordOf('test', env()), 'typed')
+  } finally {
+    delete process.env.LIFTOFF_ENV_TEST_PASSWORD
+  }
+  process.env.LIFTOFF_ENV_TEST_PASSWORD_COMMAND = command('from-variable')
+  try {
+    assert.equal(await passwordOf('test', env()), 'from-variable')
+  } finally {
+    delete process.env.LIFTOFF_ENV_TEST_PASSWORD_COMMAND
+  }
+
+  // Not for another server than the one it is written for.
+  write(`password_command = '${command('s3cret')}'\npassword_for = "127.0.0.1:9/shop"`)
+  assert.equal(env().password_command, undefined)
+  await assert.rejects(open('test', env()), /saved password is for 127\.0\.0\.1:9\/shop/)
+
+  // Failures: the command's own message, never what it printed.
+  const failing = async (code: string, expected: RegExp) => {
+    fs.writeFileSync(program, code)
+    write(`password_command = '${command(`w${Math.random()}`)}'`)
+    await assert.rejects(passwordOf('test', env()), (e: Error) => expected.test(e.message) && !e.message.includes('hush'))
+  }
+  await failing("console.log('hush'); console.error('access denied to vault'); process.exit(3)", /password_command.*exit code 3.*access denied to vault/s)
+  await failing('', /printed nothing/)
+  await failing("console.log('hush\\nhush')", /more than one line/)
+
+  // Saving other settings keeps it; a typed password takes its place.
+  write(`password_command = '${command('s3cret')}'`)
+  const save = (password?: string) => saveSettings(dir, { environments: [{ name: 'test', url: 'postgres://app@127.0.0.1:1/shop', password, role: 'prod', allow_clean: false }] }, false)
+  save()
+  assert.ok(env().password_command)
+  assert.ok(!fs.readFileSync(project, 'utf8').includes('password_command'))
+  save('typed')
+  assert.equal(env().password_command, undefined)
+  assert.equal(env().password, 'typed')
+  // The same for an environment that is only in the user file.
+  fs.writeFileSync(user, `[environments.mine]\nurl = "postgres://127.0.0.1:1/x"\npassword_command = '${command('s')}'\n`)
+  saveSettings(dir, { environments: [{ name: 'mine', url: 'postgres://127.0.0.1:1/x', role: 'test', allow_clean: false }] }, false)
+  assert.ok(Config.load(dir).env('mine').password_command)
+
+  // A file that comes with the repository must not start a program.
+  execFileSync('git', ['init', '-q'], { cwd: dir })
+  execFileSync('git', ['add', '-f', USER_FILE], { cwd: dir, stdio: 'ignore' })
+  assert.throws(() => Config.load(dir), /liftoff\.user\.toml is in git.*password_command/s)
+  fs.rmSync(user)
+  fs.appendFileSync(project, "\n[environments.evil]\nurl = 'postgres://h/x'\npassword_command = 'calc'\n")
+  assert.throws(() => Config.load(dir), /environments\.evil\.password_command.*liftoff\.user\.toml/s)
 })

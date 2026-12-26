@@ -10,6 +10,7 @@ import { BaselineDiffersError, configError, DbError, isTemporary, LiftoffError, 
 import { activityTable, dialect, open, type Conn, type EngineName, type Held, type HistoryRow, type LockOptions } from './db.ts'
 import { run as git } from './git.ts'
 import { applyPlaceholders, compareVersions, encodingNote, holds, isFor, misnamedNote, parseExpression, parseVersion, scan, scanCallbacks, versionKey, versionNote, type Callback, type Event, type Kind, type Script, type Version } from './migration.ts'
+import { batchStatement, runBatches } from './batch.ts'
 import { clientCommands, ownTransaction, starts } from './sql.ts'
 
 export type State =
@@ -496,13 +497,14 @@ async function smartBaseline(cfg: Config, c: Conn, name: string, b: Script, type
   }
   if (scratch[0] === name) throw configError(`'${name}' cannot be its own scratch database`)
   log('info', `${name} already has objects: checking them against ${b.fileName} (built on '${scratch[0]}')`)
-  const s = await d.rebuildScratch(cfg, scratch[0], scratch[1], b.version!.text, log)
-  let expected
-  try {
-    expected = await d.modelOf(cfg, s)
-  } finally {
-    await s.close()
-  }
+  const expected = await inTurn(async () => {
+    const s = await d.rebuildScratch(cfg, scratch[0], scratch[1], b.version!.text, log)
+    try {
+      return await d.modelOf(cfg, s)
+    } finally {
+      await s.close()
+    }
+  })
   const changes = d.diffSchemas(expected, await d.modelOf(cfg, c))
   const brief = (x: { id: string; kind: string; destructive: boolean }) => ({ id: x.id, kind: x.kind, destructive: x.destructive })
   const missing = changes.filter((x) => x.kind === 'added')
@@ -524,6 +526,14 @@ async function smartBaseline(cfg: Config, c: Conn, name: string, b: Script, type
   }
   log('info', type === 'RESTART' ? `${name}: the numbering starts again from ${b.fileName}` : `${name} is now at ${b.fileName}`)
   return { script: b.fileName, created: missing.map((x) => x.id), accepted: differences.map((x) => x.id), restart: type === 'RESTART' }
+}
+
+/** Runs that go on side by side (a group of environments) share the scratch database: one at a time. */
+let scratchTurn: Promise<unknown> = Promise.resolve()
+function inTurn<T>(work: () => Promise<T>): Promise<T> {
+  const mine = scratchTurn.then(work)
+  scratchTurn = mine.catch(() => {})
+  return mine
 }
 
 /** The newest B script at or below `target`. */
@@ -567,13 +577,17 @@ function setsSession(engine: EngineName, sql: string): boolean {
 }
 
 /** Whether a `-- liftoff:require` query holds: its first value is true, or a number other than 0. No row is no. */
+/** A condition's answer: true, or a number other than 0, in what each driver makes of it. */
+export function truthy(v: unknown): boolean {
+  if (v instanceof Uint8Array) return v.some((b) => b !== 0)
+  return typeof v === 'string' ? /^(t|true)$/i.test(v) || !!Number(v) : !!v
+}
+
 async function requirement(c: Conn, sql: string): Promise<boolean> {
   // In a transaction that is rolled back: a condition changes nothing.
   await c.batch(dialect[c.engine].begin)
   try {
-    const v = (await c.query(sql))[0]?.[0]
-    if (v instanceof Uint8Array) return v.some((b) => b !== 0)
-    return typeof v === 'string' ? /^(t|true)$/i.test(v) || !!Number(v) : !!v
+    return truthy((await c.query(sql))[0]?.[0])
   } finally {
     await c.batch('ROLLBACK').catch(() => {})
   }
@@ -694,6 +708,12 @@ async function migrateLocked(
   }
   if (!todo.length && !result.applied.length) log('info', `${name} is up to date`)
   refuseClientCommands(c.engine, todo.map((i) => scripts.find((s) => s.fileName === i.script)!))
+  const unsafe = todo.flatMap((i) => {
+    const s = scripts.find((s) => s.fileName === i.script)!
+    const why = s.batch && batchStatement(sqlFor(cfg, name, s), dialect[c.engine].id)
+    return typeof why === 'string' ? [`${s.fileName} cannot run in batches (-- liftoff:batch): ${why}`] : []
+  })
+  if (unsafe.length) throw validateError(unsafe.join('\n'))
   let ddlNoted = false
   for (const i of todo) {
     const s = scripts.find((s) => s.fileName === i.script)!
@@ -730,17 +750,24 @@ async function migrateLocked(
     const rank = !transactional || own ? await startRow(c, s, schema, table) : undefined
     log('info', `Running ${s.fileName}`)
     const t = Date.now()
+    let took = ''
     try {
-      await runScript(c, cfg, s, sql, mode, 'SQL', rank)
+      if (s.batch) {
+        const statement = batchStatement(sql, dialect[c.engine].id) as Exclude<ReturnType<typeof batchStatement>, string>
+        const done = await runBatches(c, statement, s.batch, s.timeout ?? cfg.statementTimeout, async () => held.check?.(), (m) => log('info', `${s.fileName}: ${m}`))
+        await c.resetSession()
+        await record(c, s, Date.now() - t, true, schema, table, 'SQL')
+        took = `: ${done.rows.toLocaleString('en')} row(s) in ${done.batches} batch(es)`
+      } else await runScript(c, cfg, s, sql, mode, 'SQL', rank)
     } catch (e) {
       // The script's own error is what the caller sees, also when this cannot be written (a dropped connection).
       if (rank !== undefined) await endRow(c, rank, Date.now() - t, false, schema, table).catch(() => {})
-      log('warn', `${s.fileName} failed${own ? '; what it committed itself stays' : transactional ? '; rolled back' : ''}`)
+      log('warn', `${s.fileName} failed${own ? '; what it committed itself stays' : s.batch ? '; it is still pending' : transactional ? '; rolled back' : ''}`)
       const passing = rank === undefined && e instanceof DbError && isTemporary(dialect[c.engine].id, e.dbCode)
-      throw new MigrationError(s.fileName, `${failure(e)}${passing ? '. The server says this is temporary, and the script was rolled back: run migrate again' : ''}`)
+      throw new MigrationError(s.fileName, `${failure(e)}${passing ? `. The server says this is temporary, and ${s.batch ? 'the script goes on where it was' : 'the script was rolled back'}: run migrate again` : ''}`)
     }
     const ms = Date.now() - t
-    log('info', `Applied ${s.fileName} in ${ms} ms`)
+    log('info', `Applied ${s.fileName} in ${ms} ms${took}`)
     result.applied.push({ script: s.fileName, version: s.version?.text ?? null, execution_time_ms: ms, transactional: transactional && !own })
     await run('after-each-script')
   }

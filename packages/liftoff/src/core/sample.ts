@@ -37,6 +37,16 @@ group by c.id, c.email;
 `,
 }
 
+/** A unit test (liftoff test), the same on every engine. */
+const TEST = `-- A unit test: \`liftoff test\` runs it on the scratch database, in a transaction that is rolled back.
+insert into customers (email) values ('test@example.com');
+insert into orders (customer_id, total) select id, 5 from customers where email = 'test@example.com';
+insert into orders (customer_id, total) select id, 7.5 from customers where email = 'test@example.com';
+
+-- What must be true: a query on one line that gives 1 (or true).
+-- liftoff:expect select count(*) from customer_totals where email = 'test@example.com' and orders = 2 and spent = 12.5
+`
+
 /** The same shop in T-SQL. */
 const SQLSERVER: Record<string, string> = {
   'V0001__customers.sql': `-- A first table. Versioned scripts run once, in version order.
@@ -184,6 +194,8 @@ export function createSample(root: string, engine = 'postgresql'): string {
   fs.mkdirSync(root, { recursive: true })
   init(root, 'shop-sample', engine) // refuses an unknown engine before anything else is written
   for (const [file, sql] of Object.entries(SCRIPTS[engine])) fs.writeFileSync(path.join(root, 'migrations', file), sql)
+  fs.mkdirSync(path.join(root, 'tests'))
+  fs.writeFileSync(path.join(root, 'tests', 'customer_totals.sql'), TEST)
   fs.writeFileSync(path.join(root, 'README.md'), readme(engine))
   return root
 }

@@ -48,6 +48,8 @@ export type Script = {
   sql: string
   /** how the file is saved, when that is not plain UTF-8 */
   encoding?: Encoding
+  /** `-- liftoff:batch 5000 pause 2s`: its one UPDATE or DELETE is repeated until it changes nothing (batch.ts) */
+  batch?: Batch
   /** a baseline script that starts the numbering again (`-- liftoff:restart` in it) */
   restart?: boolean
   /** `-- liftoff:for <expression>`: the environments it runs on (by name or role); none: all */
@@ -121,7 +123,7 @@ export function scan(dir: string): Script[] {
 }
 
 /** UTF-8, or UTF-16 with its byte order mark (as SQL Server Management Studio saves). The mark is not part of the SQL. */
-function decode(bytes: Uint8Array, name: string): { sql: string; encoding?: Encoding } {
+export function decode(bytes: Uint8Array, name: string): { sql: string; encoding?: Encoding } {
   const utf16 = bytes[0] === 0xff && bytes[1] === 0xfe ? 'utf-16le' : bytes[0] === 0xfe && bytes[1] === 0xff ? 'utf-16be' : undefined
   try {
     const sql = new TextDecoder(utf16 ?? 'utf-8', { fatal: true }).decode(bytes)
@@ -143,6 +145,8 @@ export function encodingNote(files: Pick<Script, 'fileName' | 'encoding' | 'sql'
     `${odd.some((f) => f.encoding === 'UTF-16') ? ', and git shows UTF-16 files as binary' : ''}. Save them as UTF-8 without signature; that is safe for scripts that ran already (their checksum stays the same)`
   )
 }
+
+export type Batch = { rows: number; pause: number }
 
 /** When a callback runs. */
 export const EVENTS = ['before-migrate', 'before-each-script', 'after-each-script', 'after-migrate', 'after-migrate-error', 'before-undo', 'after-undo', 'before-clean', 'after-clean'] as const
@@ -209,7 +213,7 @@ export function parseSeconds(text: string): number | undefined {
   return (m && Number(m[1]) * { '': 1, s: 1, m: 60, h: 3600 }[m[2]]!) || undefined
 }
 
-type Marks = Pick<Script, 'for' | 'topics' | 'require' | 'requireFail' | 'timeout'>
+type Marks = Pick<Script, 'for' | 'topics' | 'require' | 'requireFail' | 'timeout' | 'batch'>
 
 /** The `-- liftoff:…` lines of a script (or, without `kind`, a callback), checked. */
 function marks(sql: string, file: string, kind?: Kind): Marks {
@@ -237,6 +241,14 @@ function marks(sql: string, file: string, kind?: Kind): Marks {
   if (timeout !== undefined) {
     out.timeout = parseSeconds(timeout)
     if (!out.timeout) throw configError(`${file}: -- liftoff:timeout takes a time like 90s, 10m or 2h, not '${timeout}'`)
+  }
+  const batches = lines('batch')
+  if (batches.length) {
+    const [, rows, pause] = /^(\d+)(?:[ \t]+pause[ \t]+(\S+))?$/.exec(batches[0]) ?? []
+    const seconds = pause === undefined ? 0 : parseSeconds(pause)
+    if (batches.length > 1 || !Number(rows) || seconds === undefined) throw configError(`${file}: -- liftoff:batch takes a number of rows, and a pause if you like: -- liftoff:batch 5000 pause 2s`)
+    if (kind !== 'versioned') throw configError(`${file}: -- liftoff:batch is for versioned scripts`)
+    out.batch = { rows: Number(rows), pause: seconds }
   }
   return out
 }
@@ -437,8 +449,9 @@ export function splitBatches(sql: string): { sql: string; times: number }[] {
   let cur = ''
   let inString = false
   let commentDepth = 0
+  let name = '' // the end of the [name] or "name" this is in: a quote there starts no string
   for (const line of sql.split(/(?<=\n)/)) {
-    if (!inString && commentDepth === 0) {
+    if (!inString && !name && commentDepth === 0) {
       const words = line.trim().split('--')[0].trim().split(/\s+/).filter(Boolean)
       const count = words[1]
       if (words[0]?.toLowerCase() === 'go' && words.length <= 2 && (count === undefined || /^\d+$/.test(count))) {
@@ -450,7 +463,10 @@ export function splitBatches(sql: string): { sql: string; times: number }[] {
     for (let i = 0; i < line.length; i++) {
       const c = line[i]
       const next = line[i + 1]
-      if (c === "'" && commentDepth === 0) inString = !inString
+      if (name) {
+        if (c === name) name = ''
+      } else if (!inString && commentDepth === 0 && (c === '[' || c === '"')) name = c === '[' ? ']' : c
+      else if (c === "'" && commentDepth === 0) inString = !inString
       else if (c === '-' && next === '-' && !inString && commentDepth === 0) break
       else if (c === '/' && next === '*' && !inString) {
         commentDepth++

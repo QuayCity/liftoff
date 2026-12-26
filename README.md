@@ -77,6 +77,9 @@ up. PostgreSQL, SQL Server, MySQL, Oracle and SQLite. Free and open source (MIT)
   compared as whole rows, duplicates included.
 - **Reference data.** Name the tables whose rows belong to the schema, such as countries and status
   codes: their rows are in git, in the generated migrations and in the drift check.
+- **Unit tests.** `liftoff test` builds a scratch database from your scripts and runs your tSQLt,
+  pgTAP, utPLSQL, plain SQL or .NET tests on it. Pull requests run them too.
+- **Many databases at once.** One database per customer? Make them a group and deploy to all of them.
 - **Pipelines.** `liftoff ci` writes the file for GitHub Actions, Azure Pipelines, GitLab CI or Jenkins: pull
   requests get their migration script written (or required) and numbered after main; merges
   deploy through your environments.

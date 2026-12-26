@@ -176,6 +176,10 @@ export class PgConn implements Conn {
     }
   }
 
+  async change(sql: string): Promise<number> {
+    return (await this.client.query(sql).catch(wrap)).rowCount ?? 0
+  }
+
   async script(sql: string, transactional: boolean): Promise<void> {
     let at = 0
     const upTo = async (end: number) => {

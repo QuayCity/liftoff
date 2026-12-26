@@ -33,6 +33,8 @@ script with its state there: pending, applied, failed, edited since it ran, or n
 environment ([`-- liftoff:for`](scripts.md#scripts-for-some-environments-only)), with its topics. Click a script to
 open it. The view reloads when either file is saved.
 
+A [group](configuration.md#groups-of-environments) is one row that opens to its environments.
+
 An environment's menu (right-click, or the icons on hover):
 
 | command | does |
@@ -55,6 +57,13 @@ findings show in **Problems** and as squiggles on their line. **LiftOff: Check t
 Scripts** (the checklist button at the top of the view) checks every script again.
 
 ![A script that drops a table: the line is underlined, and Problems shows the drop-table rule's warning for it.](../images/vscode-rules.png)
+
+## The Testing view
+
+The project's [unit tests](tests.md) are in VS Code's own **Testing** view (the flask), next to those
+of your other languages. Run one, a file or everything: they run on the scratch database, and a test
+that failed shows its message at its line. For .NET test projects it asks first. The tests of pgTAP,
+utPLSQL and .NET are listed under their file once they have run.
 
 ## The Schema Model view
 

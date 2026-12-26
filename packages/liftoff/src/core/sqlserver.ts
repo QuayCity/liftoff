@@ -204,6 +204,10 @@ export class SqlServerConn implements Conn {
     await this.run(sql, null)
   }
 
+  async change(sql: string): Promise<number> {
+    return Number((await this.run(`${sql};\nSELECT @@ROWCOUNT;`, null)).at(-1)![0])
+  }
+
   async limit(seconds: number | undefined): Promise<void> {
     this.max = seconds
   }

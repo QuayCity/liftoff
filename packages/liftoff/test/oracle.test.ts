@@ -10,7 +10,7 @@ import { MigrationError } from '../src/core/errors.ts'
 import * as model from '../src/core/model.ts'
 import { OracleConn } from '../src/core/oracle.ts'
 import * as runner from '../src/core/runner.ts'
-import { killedRun, limitsAndConditions, lostConnection, referenceRows, project, sql, succeeds } from './helpers.ts'
+import { batches, sizes, killedRun, limitsAndConditions, lostConnection, referenceRows, project, sql, succeeds } from './helpers.ts'
 
 /** e.g. oracle://system:liftoff@localhost:51621/FREEPDB1: a user that may create users. */
 const admin = process.env.LIFTOFF_TEST_ORACLE
@@ -332,4 +332,14 @@ test('Oracle: the process is killed during a script; SQL*Plus lines', { skip: !a
   assert.equal((await runner.info(p.cfg(), 'test')).find((i) => i.script === 'V2__cut.sql')!.state, 'pending', 'said before anything runs')
   p.remove('V3__exec.sql')
   assert.equal((await runner.migrate(p.cfg(), 'test')).applied.length, 1)
+})
+
+test('Oracle: rules know how big a table is', { skip: !admin && 'set LIFTOFF_TEST_ORACLE' }, async () => {
+  await freshUsers('lost_test')
+  await sizes(project('oracle', [['test', url, 'test', env('lost_test')]]), "begin dbms_stats.gather_table_stats(user, 'BIG'); end;\n/\n")
+})
+
+test('Oracle: a data change in batches', { skip: !admin && 'set LIFTOFF_TEST_ORACLE' }, async () => {
+  await freshUsers('lost_test')
+  await batches(project('oracle', [['test', url, 'test', env('lost_test')]]), (set, where) => `update jobs set ${set} where ${where} and rownum <= 10`, 'delete from jobs where rownum <= 10')
 })

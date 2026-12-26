@@ -24,6 +24,8 @@ export type CiOptions = {
   model?: 'off' | 'check' | 'generate'
   /** pull requests also try the undo scripts they add, on a throwaway database */
   undo?: boolean
+  /** the kinds of unit tests the project has (tests.ts): pull requests run them on a throwaway database */
+  tests?: string[]
   /** where it runs (default github) */
   platform?: Platform
 }
@@ -97,6 +99,25 @@ function dockerScratch(engine: string, name: string, publish: (port: number) => 
 
 /** The undo scripts a pull request adds: run, undone and run again. `base` is the branch it goes into, as the shell sees it. */
 const undoCheck = (base: string) => `liftoff --environment ci_scratch check --undo --since "origin/${base}" --scratch ci_scratch`
+/** What the job with the throwaway database is for: its id and its name. */
+function scratchFor(o: CiOptions): [id: string, name: string] | undefined {
+  if (withModel(o)) return ['schema_model', 'Schema model']
+  if (o.undo) return ['undo_scripts', o.tests?.length ? 'Undo scripts and tests' : 'Undo scripts']
+  return o.tests?.length ? ['database_tests', 'Tests'] : undefined
+}
+const TEST_RESULTS = 'liftoff-tests.xml'
+/** The commands that run the unit tests. `container`: the throwaway database's, where commands can run in it. */
+function testCommands(o: CiOptions, container?: string): string[] {
+  if (!o.tests?.length) return []
+  return [
+    ...(o.tests.includes('pgtap') && container ? [`docker exec ${container} sh -c "apt-get update -qq && apt-get install -y -qq postgresql-16-pgtap"`] : []),
+    ...(o.tests.includes('tsqlt') ? ['liftoff test --prepare-server --scratch ci_scratch'] : []),
+    `liftoff test --scratch ci_scratch --junit ${TEST_RESULTS}`,
+  ]
+}
+/** Folders besides the migrations whose changes start the checks of a pull request. */
+const alsoWatched = (cfg: Config, o: CiOptions, all: string) => [...(withModel(o) ? ['schema-model'] : []), ...(o.tests?.length ? [cfg.test.folder.replaceAll('\\', '/')] : [])].map((f) => `${yamlStr(f + all)}, `).join('')
+
 const withModel = (o: CiOptions) => o.model === 'check' || o.model === 'generate'
 const MODEL_BUILDS = 'liftoff model --check --scratch ci_scratch'
 const MODEL_COVERED = 'liftoff check --model --scratch ci_scratch'
@@ -121,7 +142,8 @@ function orderJob(o: CiOptions): string {
 function scratchJob(cfg: Config, o: CiOptions, migrations: string): string {
   const generate = o.model === 'generate'
   const sc = scratchService(cfg.project.engine)
-  let y = `  ${withModel(o) ? "schema-model:\n    name: 'Schema model'" : "undo-scripts:\n    name: 'Undo scripts'"}\n` + "    if: github.event_name == 'pull_request'\n    runs-on: ubuntu-latest\n"
+  const [id, name] = scratchFor(o)!
+  let y = `  ${id.replace('_', '-')}:\n    name: ${yamlStr(name)}\n` + "    if: github.event_name == 'pull_request'\n    runs-on: ubuntu-latest\n"
   if (generate) y += '    permissions:\n      contents: write\n'
   y += sc.service
   y +=
@@ -136,6 +158,8 @@ function scratchJob(cfg: Config, o: CiOptions, migrations: string): string {
   y += `      - name: Install LiftOff\n        run: ${yamlStr(o.install)}\n`
   y += sc.prepare
   if (o.undo) y += `      - name: The undo scripts work\n        env:\n          BASE: \${{ github.base_ref }}\n        run: ${undoCheck('$BASE')}\n`
+  for (const run of testCommands(o, '${{ job.services.scratch.id }}')) y += `      - name: ${run.startsWith('liftoff test --scratch') ? 'The unit tests' : 'Prepare the database for the tests'}\n        run: ${run}\n`
+  if (o.tests?.length) y += `      - name: Keep the test results\n        if: always()\n        uses: actions/upload-artifact@v7\n        with:\n          name: liftoff-tests\n          path: ${TEST_RESULTS}\n          if-no-files-found: ignore\n`
   if (!withModel(o)) return y
   y += '      - name: The schema model builds\n        run: liftoff model --check --scratch ci_scratch\n'
   if (!generate) {
@@ -187,7 +211,7 @@ export function githubActions(cfg: Config, o: CiOptions): string {
       : '') +
     'name: Database migrations\n' +
     `on:\n  push:\n    branches: [${yamlStr(o.branch)}]\n    paths: [${yamlStr(`${migrations}/**`)}, 'liftoff.toml']\n` +
-    `  pull_request:\n    paths: [${withModel(o) ? "'schema-model/**', " : ''}${yamlStr(`${migrations}/**`)}, 'liftoff.toml']\n` +
+    `  pull_request:\n    paths: [${alsoWatched(cfg, o, '/**')}${yamlStr(`${migrations}/**`)}, 'liftoff.toml']\n` +
     '  workflow_dispatch:\n' +
     // A job that writes (a script to commit, findings to upload) asks for that itself.
     'permissions:\n  contents: read\n' +
@@ -195,7 +219,7 @@ export function githubActions(cfg: Config, o: CiOptions): string {
     "concurrency:\n  group: liftoff-${{ github.event_name == 'pull_request' && github.ref || 'migrations' }}\n  cancel-in-progress: false\n" +
     'jobs:\n' +
     orderJob(o) +
-    (withModel(o) || o.undo ? scratchJob(cfg, o, migrations) : '')
+    (scratchFor(o) ? scratchJob(cfg, o, migrations) : '')
   let previous: string | undefined
   for (const s of o.stages) {
     const job = s.toLowerCase().replace(/[^a-z0-9]/g, '-')
@@ -232,7 +256,7 @@ export function azurePipelines(cfg: Config, o: CiOptions): string {
   const generate = o.model === 'generate'
   const install = `    - script: ${yamlStr(o.install)}\n      displayName: Install LiftOff\n`
   const base = '      env:\n        BASE: $(System.PullRequest.TargetBranch)\n'
-  const paths = `${withModel(o) ? "'schema-model', " : ''}${yamlStr(migrations)}, 'liftoff.toml'`
+  const paths = `${alsoWatched(cfg, o, o.tests?.length ? '/**' : '')}${yamlStr(migrations)}, 'liftoff.toml'`
   let y =
     `# Written by LiftOff. Add these as secret pipeline variables (or in a linked variable group): ${o.stages.map((s) => envVar(s, 'PASSWORD')).join(', ')}\n` +
     `# (and ${o.stages.map((s) => envVar(s, 'URL')).join(', ')} if the connection URL is not in liftoff.toml).\n` +
@@ -248,17 +272,20 @@ export function azurePipelines(cfg: Config, o: CiOptions): string {
     '    steps:\n    - checkout: self\n      fetchDepth: 0\n' + install +
     `    - script: liftoff renumber --check --after "origin/\${BASE#refs/heads/}"\n      displayName: Check the numbering\n${base}` +
     `    - script: liftoff lint --since "origin/\${BASE#refs/heads/}"\n      displayName: The rules on the new scripts\n${base}`
-  if (withModel(o) || o.undo) {
+  const scratchOf = scratchFor(o)
+  if (scratchOf) {
     const engine = cfg.project.engine
     const url = scratchService(engine).url
     y +=
-      `  - job: ${withModel(o) ? "schema_model\n    displayName: 'Schema model'" : "undo_scripts\n    displayName: 'Undo scripts'"}\n    pool:\n      vmImage: ubuntu-latest\n` +
+      `  - job: ${scratchOf[0]}\n    displayName: ${yamlStr(scratchOf[1])}\n    pool:\n      vmImage: ubuntu-latest\n` +
       `    variables:\n      LIFTOFF_ENV_CI_SCRATCH_URL: ${yamlStr(url)}\n      LIFTOFF_ENV_CI_SCRATCH_ROLE: scratch\n` +
       `    steps:\n    - checkout: self\n${generate || o.undo ? '      fetchDepth: 0\n' : ''}${generate ? '      persistCredentials: true\n' : ''}` + install +
       (engine === 'sqlite'
         ? ''
         : `    - script: |\n${dockerScratch(engine, 'scratch', (p) => `${p}:${p}`).map((l) => `        ${l}\n`).join('')}      displayName: Start the scratch database\n`) +
       (o.undo ? `    - script: ${undoCheck('${BASE#refs/heads/}')}\n      displayName: The undo scripts work\n${base}` : '') +
+      testCommands(o, 'scratch').map((run) => `    - script: ${run}\n      displayName: ${run.startsWith('liftoff test --scratch') ? 'The unit tests' : 'Prepare the database for the tests'}\n`).join('') +
+      (o.tests?.length ? `    - task: PublishTestResults@2\n      condition: succeededOrFailed()\n      inputs:\n        testResultsFormat: JUnit\n        testResultsFiles: ${TEST_RESULTS}\n` : '') +
       (withModel(o) ? '    - script: liftoff model --check --scratch ci_scratch\n      displayName: The schema model builds\n' : '')
     if (o.model === 'check') {
       y += '    - script: liftoff check --model --scratch ci_scratch\n      displayName: Every schema model change has a migration script\n'
@@ -325,7 +352,7 @@ export function gitlabCi(cfg: Config, o: CiOptions): string {
   const migrations = checked(cfg, o)
   const generate = o.model === 'generate'
   const base = '$CI_MERGE_REQUEST_TARGET_BRANCH_NAME'
-  const paths = `${withModel(o) ? "'schema-model/**/*', " : ''}${yamlStr(`${migrations}/**/*`)}, 'liftoff.toml'`
+  const paths = `${alsoWatched(cfg, o, '/**/*')}${yamlStr(`${migrations}/**/*`)}, 'liftoff.toml'`
   const script = (lines: string[]) => lines.map((l) => `    - ${yamlStr(l)}\n`).join('')
   const check = (job: string, more: string, lines: string[]) =>
     `${job}:\n  stage: checks\n${more}  rules:\n    - if: $CI_PIPELINE_SOURCE == "merge_request_event"\n      changes: [${paths}]\n  script:\n` +
@@ -343,10 +370,12 @@ export function gitlabCi(cfg: Config, o: CiOptions): string {
     "default:\n  image: buildpack-deps:bookworm-scm\n  before_script:\n" + script([o.install, 'git config --global --add safe.directory "$CI_PROJECT_DIR"']) +
     "variables:\n  GIT_DEPTH: '0'\n\n" +
     check('migration_order', '', [`liftoff renumber --check --after "origin/${base}"`, `liftoff lint --since "origin/${base}"`])
-  if (withModel(o) || o.undo) {
+  const scratchOf = scratchFor(o)
+  if (scratchOf) {
     const { service, url } = gitlabService(cfg.project.engine)
     const lines = service ? ['for _ in $(seq 1 90); do liftoff --environment ci_scratch test-connection && break; sleep 2; done'] : []
     if (o.undo) lines.push(undoCheck(base))
+    lines.push(...testCommands(o))
     if (withModel(o)) lines.push(MODEL_BUILDS)
     if (o.model === 'check') lines.push(MODEL_COVERED)
     if (generate) {
@@ -359,7 +388,7 @@ export function gitlabCi(cfg: Config, o: CiOptions): string {
         `if [ -n "$(git status --porcelain -- ${migrations})" ]; then git config user.name 'liftoff[bot]'; git config user.email 'liftoff-bot@users.noreply.gitlab.com'; git add ${migrations}; git commit -m 'Migration script for the schema model changes'; git push "https://liftoff:$LIFTOFF_PUSH_TOKEN@$CI_SERVER_HOST/$CI_PROJECT_PATH.git" "HEAD:${source}"; fi`,
       )
     }
-    y += '\n' + check(withModel(o) ? 'schema_model' : 'undo_scripts', `${service}  variables:\n    LIFTOFF_ENV_CI_SCRATCH_URL: ${yamlStr(url)}\n    LIFTOFF_ENV_CI_SCRATCH_ROLE: scratch\n`, lines)
+    y += '\n' + check(scratchOf[0], `${o.tests?.length ? `  artifacts:\n    when: always\n    reports:\n      junit: ${TEST_RESULTS}\n` : ''}${service}  variables:\n    LIFTOFF_ENV_CI_SCRATCH_URL: ${yamlStr(url)}\n    LIFTOFF_ENV_CI_SCRATCH_ROLE: scratch\n`, lines)
   }
   for (const s of o.stages) {
     const e = yamlStr(s)
@@ -391,11 +420,12 @@ export function jenkinsfile(cfg: Config, o: CiOptions): string {
   let y =
     `// Written by LiftOff, for a multibranch pipeline. Add these credentials ("Secret text"): ${o.stages.map((s) => envVar(s, 'PASSWORD')).join(', ')}\n` +
     '// Let the branch source discover pull requests as "merged with the current target branch": the checks compare with it.\n' +
-    `// Agents need Linux, git and curl${withModel(o) || o.undo ? (cfg.project.engine === 'sqlite' ? '' : ', and Docker for the scratch database') : ''}.\n` +
+    `// Agents need Linux, git and curl${scratchFor(o) ? (cfg.project.engine === 'sqlite' ? '' : ', and Docker for the scratch database') : ''}.\n` +
     'pipeline {\n  agent any\n  options {\n    disableConcurrentBuilds()\n  }\n  stages {\n' +
     stage('Install LiftOff', `      steps {\n${sh(o.install)}      }\n`) +
     stage('New migration scripts: order and rules', `      when { changeRequest() }\n      steps {\n${sh(`liftoff renumber --check --after "origin/${base}"`)}${sh(`liftoff lint --since "origin/${base}"`)}      }\n`)
-  if (withModel(o) || o.undo) {
+  const scratchOf = scratchFor(o)
+  if (scratchOf) {
     const name = '"liftoff-$BUILD_TAG"'
     const { url } = scratchService(cfg.project.engine)
     // Docker picks a free port, so builds that share an agent do not get in each other's way.
@@ -403,7 +433,7 @@ export function jenkinsfile(cfg: Config, o: CiOptions): string {
     const port = /localhost:(\d+)/.exec(url)?.[1]
     const [before, after] = url.split(`localhost:${port}`)
     y += stage(
-      withModel(o) ? 'Schema model' : 'Undo scripts',
+      scratchOf[1],
       '      when { changeRequest() }\n      environment {\n        LIFTOFF_ENV_CI_SCRATCH_ROLE = \'scratch\'\n' +
         (port ? '' : `        LIFTOFF_ENV_CI_SCRATCH_URL = ${groovy(url)}\n`) +
         '      }\n      steps {\n' +
@@ -413,9 +443,10 @@ export function jenkinsfile(cfg: Config, o: CiOptions): string {
             `          env.LIFTOFF_ENV_CI_SCRATCH_URL = ${groovy(`${before}127.0.0.1:`)} + port + ${groovy(after)}\n        }\n`
           : '') +
         (o.undo ? sh(undoCheck(base)) : '') +
+        testCommands(o, name).map(sh).join('') +
         (withModel(o) ? sh(MODEL_BUILDS) + sh(MODEL_COVERED) : '') +
         '      }\n' +
-        (port ? `      post {\n        always {\n          sh ${groovy(`docker rm -f ${name}`)}\n        }\n      }\n` : ''),
+        (port || o.tests?.length ? `      post {\n        always {\n${o.tests?.length ? `          junit testResults: ${groovy(TEST_RESULTS)}, allowEmptyResults: true\n` : ''}${port ? `          sh ${groovy(`docker rm -f ${name}`)}\n` : ''}        }\n      }\n` : ''),
     )
   }
   for (const s of o.stages) {
@@ -446,6 +477,12 @@ export const PLATFORMS = {
   jenkins: { name: 'Jenkins', file: 'Jenkinsfile', build: jenkinsfile },
 }
 export type Platform = keyof typeof PLATFORMS
+/** What the throwaway database of the pipeline does not have, and the tests need. */
+export function missingForTests(o: CiOptions): string | undefined {
+  const gitlab = o.platform === 'gitlab'
+  const no = [...(o.tests?.includes('utplsql') ? ['utPLSQL on its database'] : []), ...(gitlab && o.tests?.includes('pgtap') ? ['pgTAP on its database (use a service image that has it)'] : []), ...(gitlab && o.tests?.includes('dotnet') ? ['the .NET SDK (use an image that has it)'] : [])]
+  return no.length ? `the job that runs the tests does not have ${no.join(', nor ')}: add that to the workflow, or the job fails` : undefined
+}
 export const workflow = (cfg: Config, o: CiOptions) => PLATFORMS[o.platform ?? 'github'].build(cfg, o)
 export const fileFor = (platform: Platform = 'github') => PLATFORMS[platform].file
 

@@ -22,6 +22,20 @@ test.describe('F20 Overview', () => {
     await expectNoA11yViolations(page, 'Overview')
   })
 
+  test('F20-H5 a group is one row that opens to its environments', async ({ page }) => {
+    await page.goto('/?open=1&ws=Overview&groups=1')
+    const group = page.getByRole('region', { name: 'customers group' })
+    await expect(group).toContainText('3 environments')
+    await expect(group).toContainText('1 with scripts waiting')
+    await expect(group).toContainText("1 can't be read")
+    await expect(page.getByRole('region', { name: 'customer-a overview' })).toHaveCount(0)
+    await expect(page.getByRole('table', { name: 'Scripts by environment' }).getByRole('columnheader', { name: 'customer-a' })).toHaveCount(0)
+    await group.getByRole('button', { name: 'Show the environments of customers' }).click()
+    await expect(page.getByRole('region', { name: 'customer-a overview' })).toBeVisible()
+    await expect(page.getByRole('table', { name: 'Scripts by environment' }).getByRole('columnheader', { name: 'customer-a' })).toBeVisible()
+    await expectNoA11yViolations(page, 'Overview with a group open')
+  })
+
   test('F20-H2 the activity: newest first, failures only, and a run in detail', async ({ page }) => {
     await page.goto('/?open=1&ws=Overview')
     const runs = page.getByRole('table', { name: 'Runs, newest first' })

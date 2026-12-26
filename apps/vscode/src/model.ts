@@ -21,6 +21,8 @@ export type Project = {
   migrations: string
   schemas: string[]
   environments: Environment[]
+  /** the environments of each group */
+  groups?: Record<string, string[]>
   /** any versioned or baseline script yet (without: an existing database can be adopted) */
   has_scripts?: boolean
   /** e.g. the numbering nearing 9999 */

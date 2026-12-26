@@ -154,3 +154,19 @@ test('pull requests can test the undo scripts, with or without a schema model', 
     }
   }
 })
+
+test('pull requests run the unit tests, and the results go where the platform shows them', () => {
+  const run = 'liftoff test --scratch ci_scratch --junit liftoff-tests.xml'
+  for (const [platform, shows] of [['github', /uses: actions\/upload-artifact@v7[\s\S]*path: liftoff-tests\.xml/], ['azure', /PublishTestResults@2[\s\S]*testResultsFiles: liftoff-tests\.xml/], ['gitlab', /junit: liftoff-tests\.xml/], ['jenkins', /junit testResults: 'liftoff-tests\.xml'/]] as const) {
+    const y = workflow(shop('sqlserver'), { ...all, platform, tests: ['tsqlt'] })
+    assert.ok(y.includes(run), y)
+    assert.ok(y.indexOf('liftoff test --prepare-server --scratch ci_scratch') > 0 && y.indexOf('--prepare-server') < y.indexOf(run), platform)
+    assert.match(y, shows)
+    if (platform !== 'jenkins') assert.match(y, /'tests\/\*\*/, 'a change to a test starts it')
+    assert.ok(!workflow(shop('sqlserver'), { ...all, platform }).includes('liftoff test'), platform)
+    assert.ok(!workflow(shop('mysql'), { ...all, platform, tests: ['sql'] }).includes('prepare-server'))
+    assert.equal(workflow(shop('postgresql'), { ...all, platform, tests: ['pgtap'] }).includes('postgresql-16-pgtap'), platform !== 'gitlab')
+    const both = workflow(shop('mysql'), { ...all, platform, undo: true, model: 'check', tests: ['sql'] })
+    assert.ok(both.includes(run) && both.includes('--undo') && both.includes('check --model'), platform)
+  }
+})

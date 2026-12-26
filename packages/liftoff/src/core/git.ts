@@ -39,6 +39,11 @@ export function classify(stderr: string): GitErrorKind {
   return 'other'
 }
 
+/** Whether a file is in the repository (or about to be); false without git or a repository. */
+export function isTracked(root: string, file: string): boolean {
+  return spawnSync('git', ['ls-files', '--error-unmatch', '--', file], { cwd: root, stdio: 'ignore', windowsHide: true }).status === 0
+}
+
 export function status(root: string): Status {
   return parseStatus(git(root, ['status', '--porcelain=v2', '--branch', '--untracked-files=all', '-z']))
 }

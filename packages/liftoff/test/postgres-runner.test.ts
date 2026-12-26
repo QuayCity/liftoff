@@ -5,7 +5,7 @@ import { test } from 'node:test'
 import { open } from '../src/core/db.ts'
 import { LiftoffError, MigrationError } from '../src/core/errors.ts'
 import * as runner from '../src/core/runner.ts'
-import { killedRun, limitsAndConditions, lostConnection, referenceRows, pgSchemaReset, project, sql } from './helpers.ts'
+import { batches, sizes, killedRun, limitsAndConditions, lostConnection, referenceRows, pgSchemaReset, project, sql } from './helpers.ts'
 
 const base = process.env.LIFTOFF_TEST_PG
 
@@ -243,4 +243,16 @@ test('PostgreSQL: a pg_dump file with COPY data, and psql commands', { skip: !ba
   await assert.rejects(runner.migrate(cfg, 'test'), /before-migrate\.sql:2: \\i is a command of psql/)
   p.remove('before-migrate.sql')
   assert.equal((await runner.info(cfg, 'test')).find((i) => i.script === 'V3__bad.sql')!.state, 'pending', 'said before anything runs')
+})
+
+test('PostgreSQL: rules know how big a table is', { skip: !base && 'set LIFTOFF_TEST_PG' }, async () => {
+  const p = project('postgresql', [['test', `${base}/shop_test`, 'test']])
+  await sql(p.cfg(), 'test', pgSchemaReset)
+  await sizes(p, 'analyze big')
+})
+
+test('PostgreSQL: a data change in batches', { skip: !base && 'set LIFTOFF_TEST_PG' }, async () => {
+  const p = project('postgresql', [['test', `${base}/shop_test`, 'test']])
+  await sql(p.cfg(), 'test', pgSchemaReset)
+  await batches(p, (set, where) => `update jobs set ${set} where id in (select id from jobs where ${where} limit 10)`, 'delete from jobs where id in (select id from jobs limit 10)')
 })

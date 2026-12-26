@@ -183,6 +183,27 @@ export async function run(): Promise<void> {
   await until('the allowed finding to leave Problems', () => vscode.languages.getDiagnostics(wipe).length === 0)
   fs.rmSync(wipe.fsPath)
 
+  // The Testing view: listed from the files, run on the scratch database; a failure has its place.
+  fs.mkdirSync(path.join(workspace, 'tests'))
+  fs.writeFileSync(path.join(workspace, 'tests', 'right.sql'), 'insert into orders (id) values (1);\n-- liftoff:expect select count(*) = 1 from orders\n')
+  fs.writeFileSync(path.join(workspace, 'tests', 'wrong.sql'), '-- liftoff:expect select count(*) = 1 from orders\n')
+  fs.writeFileSync(path.join(workspace, 'tests', 'broken.sql'), 'commit;\n')
+  const testing = lo.tests!
+  await testing.refresh()
+  assert.equal(testing.controller.items.size, 3)
+  const [everything] = await testing.run(new vscode.TestRunRequest())
+  assert.deepEqual(everything.tests.map((t) => [t.test, t.outcome]), [['broken', 'error'], ['right', 'passed'], ['wrong', 'failed']])
+  const one = await testing.run(new vscode.TestRunRequest([testing.controller.items.get('tests/wrong.sql')!]))
+  assert.deepEqual(one[0].tests.map((t) => [t.test, t.outcome, t.line]), [['wrong', 'failed', 1]])
+  assert.ok(testing.covers(path.join(workspace, 'tests', 'a.sql')) && !testing.covers(wipe.fsPath))
+
+  // A group is one row that opens to its environments.
+  fs.appendFileSync(path.join(workspace, 'liftoff.toml'), '\n[groups.work]\nenvironments = ["dev", "scr*"]\n')
+  await lo.load()
+  const roots = await lo.getChildren()
+  assert.deepEqual(roots.map((i) => i.label), ['work', 'test'])
+  assert.deepEqual((await lo.getChildren(roots[0])).map((i) => i.label), ['dev', 'scratch'])
+
   // The LiftOff panel: the desktop app's screens, with the workspace's project open. The page has
   // loaded and its calls reach the commands when the project comes back from `liftoff ui-host`.
   const ui = await vscode.commands.executeCommand<UiPanel>('liftoff.open')

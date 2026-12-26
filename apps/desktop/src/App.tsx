@@ -7,6 +7,7 @@ import { Home } from './screens/Home'
 import { Settings } from './screens/Settings'
 import { Scripts } from './screens/Scripts'
 import { Commit } from './screens/Commit'
+import { Tests } from './screens/Tests'
 import { Pipelines } from './screens/Pipelines'
 import { Overview } from './screens/Overview'
 import { Rules } from './screens/Rules'
@@ -174,11 +175,11 @@ function ProjectShell({ project, active, tabs, onProject, onDirty }: {
     wasActive.current = active
   }, [active])
 
-  // Ctrl/Cmd + 1..9 switches workspace, in the project in view.
+  // Ctrl/Cmd + 1..9, and 0 for the tenth, switches workspace, in the project in view.
   useEffect(() => {
     if (!active) return
     const onKey = (e: KeyboardEvent) => {
-      const n = Number(e.key)
+      const n = e.key === '0' ? 10 : Number(e.key)
       if ((e.ctrlKey || e.metaKey) && n >= 1 && n <= workspaces.length) {
         e.preventDefault()
         setView(workspaces[n - 1])
@@ -206,6 +207,7 @@ function ProjectShell({ project, active, tabs, onProject, onDirty }: {
         {view === 'Commit' && <Commit project={project} />}
         {view === 'History' && <ObjectHistory project={project} />}
         {view === 'Pipelines' && <Pipelines project={project} />}
+        {view === 'Tests' && <Tests project={project} />}
       </main>
       </div>
       <StatusBar path={project.root} engine={engineAndSchemas(project)} />

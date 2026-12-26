@@ -10,7 +10,7 @@ import { MigrationError } from '../src/core/errors.ts'
 import * as model from '../src/core/model.ts'
 import { MySqlConn } from '../src/core/mysql.ts'
 import * as runner from '../src/core/runner.ts'
-import { killedRun, limitsAndConditions, lostConnection, referenceRows, project, sql, succeeds } from './helpers.ts'
+import { batches, sizes, killedRun, limitsAndConditions, lostConnection, referenceRows, project, sql, succeeds } from './helpers.ts'
 
 const base = process.env.LIFTOFF_TEST_MYSQL
 
@@ -301,4 +301,14 @@ test('MySQL: the connection is lost during a script', { skip: !base && 'set LIFT
 test('MySQL: the process is killed during a script', { skip: !base && 'set LIFTOFF_TEST_MYSQL' }, async () => {
   await fresh('shop_test')
   await killedRun(project('mysql', [['test', `${base}/shop_test`, 'test']]), 'create table half (id int);\ndo sleep(6);\n')
+})
+
+test('MySQL: rules know how big a table is', { skip: !base && 'set LIFTOFF_TEST_MYSQL' }, async () => {
+  await fresh('lost_test')
+  await sizes(project('mysql', [['test', `${base}/lost_test`, 'test']]), 'analyze table big')
+})
+
+test('MySQL: a data change in batches', { skip: !base && 'set LIFTOFF_TEST_MYSQL' }, async () => {
+  await fresh('lost_test')
+  await batches(project('mysql', [['test', `${base}/lost_test`, 'test']]), (set, where) => `update jobs set ${set} where ${where} limit 10`, 'delete from jobs where id >= 0 limit 10')
 })

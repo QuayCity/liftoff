@@ -63,6 +63,24 @@ the first.
 | `--allow-non-empty` | run every script on a database that has tables but no history (see below) |
 | `--accept-differences`, `--scratch` | for databases checked against a baseline script; see [Existing databases](existing-databases.md) |
 
+### Many databases at once
+
+With a [group](configuration.md#groups-of-environments) as the environment, `info`, `validate`,
+`check` and `migrate` run on every member, one after another:
+
+```sh
+liftoff -e customers migrate --parallel 8
+```
+
+| option | what |
+| --- | --- |
+| `--parallel N` | this many at the same time. Not with `check`, which needs the scratch database |
+| `--continue-on-error` | go on with the others when one fails. Without it, no new one starts |
+
+Each line of progress starts with the environment it is about. At the end you see which worked,
+which failed and which did not start; the exit code is that of the first failure. Run it again to go
+on: those that are done have nothing left to run.
+
 ### A database with tables but no history
 
 On a database that has objects but has never seen LiftOff, `migrate` refuses:
@@ -235,6 +253,8 @@ Every command exits with one of these, so scripts and pipelines can act on them:
 | 16 | another run holds the lock on the database, and `--lock-timeout` ran out; or it took the lock over during this run |
 | 17 | a script's condition does not hold (see [Conditions](scripts.md#conditions)) |
 | 18 | an undo script does not work (`check --undo`) |
+| 19 | a unit test failed (`test`; see [Unit tests](tests.md)) |
+| 20 | a unit test could not run, or something the tests need is missing: `liftoff test --check` says what |
 
 With `--output-type json`, every command prints one JSON object on stdout: `{"ok": true, …}`, or
 `{"ok": false, "error": {"code": "…", "exit_code": 12, "message": "…"}}`. Progress messages go

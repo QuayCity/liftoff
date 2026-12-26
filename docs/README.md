@@ -27,6 +27,7 @@ that fits your situation.
 | [Migration scripts](guide/scripts.md) | naming, numbering, transactions on each engine, `GO` batches, PL/SQL blocks, repeatable, undo and baseline scripts, callbacks, scripts for some environments only, topics |
 | [Writing migrations from your changes](guide/generating.md) | `diff` and `generate`, data-loss warnings, hand-written scripts |
 | [Rules on your scripts](guide/rules.md) | `lint`: dropped tables, deletes without `WHERE`, grants, naming; severities, custom rules, allowing a finding |
+| [Unit tests](guide/tests.md) | `test`: tSQLt, plain SQL, pgTAP, utPLSQL and .NET tests on the scratch database |
 | [Deploying](guide/deploying.md) | `info`, `activity` (what ran where), `migrate`, `check`, drift, `validate`, `repair`, `undo`, running one script, `clean` |
 | [Existing databases](guide/existing-databases.md) | `adopt`, the baseline check on other environments, `baseline`, `capture` |
 | [The schema model](guide/schema-model.md) | one file per object, pulling changes, generating from the model, the pull-request check |
@@ -35,6 +36,7 @@ that fits your situation.
 | [Moving from Flyway](guide/flyway.md) | converting the settings, keeping the scripts, the history |
 | [The desktop app](guide/desktop-app.md) | every screen, including the Overview of every environment and project |
 | [The VS Code extension](guide/vscode.md) | the LiftOff panel (the desktop app in an editor tab), views, commands and settings |
+| [Coding assistants](guide/assistants.md) | `mcp`: the checks as tools for a coding assistant |
 | [Command reference](guide/cli-reference.md) | every command and option |
 | [Versions and compatibility](guide/versions.md) | the database versions LiftOff supports, what stays the same between versions, updating |
 | [Troubleshooting](guide/troubleshooting.md) | exit codes, common errors and what to do |

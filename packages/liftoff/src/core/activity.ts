@@ -9,6 +9,8 @@ import { compute, type MigrationInfo } from './runner.ts'
 export type EnvironmentOverview = {
   name: string
   role: Role
+  /** the groups it is in (`[groups.<name>]`) */
+  groups?: string[]
   /** why it could not be read; the rest is empty then */
   error: string | null
   /** the newest applied versioned or baseline script's version */
@@ -26,6 +28,10 @@ export async function overview(cfg: Config, limit = 25, only?: string): Promise<
   const scripts = scan(cfg.migrationsDir())
   const [schema, table] = [cfg.historySchema(), cfg.project.history_table]
   const envs = only !== undefined ? [cfg.pick(only)] : [...cfg.environments].filter(([, e]) => e.role !== 'scratch')
+  const groupsOf = (name: string) => {
+    const groups = Object.keys(cfg.groups).filter((g) => cfg.groupMembers(g).includes(name))
+    return groups.length ? { groups } : {}
+  }
   return Promise.all(
     envs.map(async ([name, env]): Promise<EnvironmentOverview> => {
       try {
@@ -39,6 +45,7 @@ export async function overview(cfg: Config, limit = 25, only?: string): Promise<
           return {
             name,
             role: env.role,
+            ...groupsOf(name),
             error: null,
             version: version ?? null,
             pending: migrations.filter((i) => i.state === 'pending').length,
@@ -48,7 +55,7 @@ export async function overview(cfg: Config, limit = 25, only?: string): Promise<
           }
         })
       } catch (e) {
-        return { name, role: env.role, error: e instanceof Error ? e.message : String(e), version: null, pending: 0, failed: 0, activity: [], migrations: [] }
+        return { name, role: env.role, ...groupsOf(name), error: e instanceof Error ? e.message : String(e), version: null, pending: 0, failed: 0, activity: [], migrations: [] }
       }
     }),
   )

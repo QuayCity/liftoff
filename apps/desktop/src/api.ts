@@ -88,9 +88,9 @@ export type LintReport = { scripts: string[]; findings: Finding[]; errors: numbe
 export type Severity = 'off' | 'info' | 'warn' | 'error'
 export type CustomRule = { id: string; pattern: string; message: string; severity: Severity }
 /** A built-in rule: what it checks, its default, and how this project runs it */
-export type BuiltinRule = { id: string; help: string; engine: Engine | null; default: Severity; needs_pattern: boolean; severity: Severity; pattern: string | null }
+export type BuiltinRule = { id: string; help: string; engine: Engine | null; default: Severity; needs_pattern: boolean; /** about one table: min_rows applies */ sized: boolean; min_rows: number | null; severity: Severity; pattern: string | null }
 export type RulesView = { builtin: BuiltinRule[]; custom: CustomRule[] }
-export type RulesConfig = { settings: Record<string, { severity: Severity; pattern?: string }>; custom: CustomRule[] }
+export type RulesConfig = { settings: Record<string, { severity: Severity; pattern?: string; min_rows?: number }>; custom: CustomRule[] }
 /** Each versioned script run, undone and run again on the scratch database. */
 export type UndoReport = { tested: { script: string; undo: string; differences: Change[]; problem?: string }[]; without_undo: string[]; not_tested: string[] }
 export type CheckReport = { undo?: UndoReport | null; environment: string; applied_up_to: string | null; drift: Change[] | null; changes: Change[] | null; dry_run_sql: string | null; rules: LintReport | null; not_compared: string[] }
@@ -110,7 +110,14 @@ export type Activity = {
   id: string; operation: string; started_on: string; execution_time: number; success: boolean
   installed_by: string; os_user: string; host: string; pipeline: string | null; git_commit: string | null; scripts: string[]; detail: string | null
 }
-export type EnvironmentOverview = { name: string; role: Role; error: string | null; version: string | null; pending: number; failed: number; activity: Activity[]; migrations: MigrationInfo[] }
+export type TestKind = 'sql' | 'tsqlt' | 'pgtap' | 'utplsql' | 'dotnet'
+export const testKindName: Record<TestKind, string> = { sql: 'SQL', tsqlt: 'tSQLt', pgtap: 'pgTAP', utplsql: 'utPLSQL', dotnet: '.NET' }
+export type TestCase = { kind: TestKind; class: string; test: string; outcome: 'passed' | 'failed' | 'skipped' | 'error'; message?: string; duration_ms: number; file?: string; line?: number }
+/** What `liftoff test` returns. `blocked`: a check failed, so nothing ran. */
+export type TestReport = { environment: string; checks: { kind: TestKind; ok: boolean; message: string; fix?: string }[]; blocked: boolean; tests: TestCase[]; passed: number; failed: number; skipped: number; errors: number }
+/** The test files, and the kinds this engine can have */
+export type TestFiles = { folder: string; kinds: TestKind[]; files: { file: string; kind: TestKind }[] }
+export type EnvironmentOverview = { name: string; role: Role; /** the groups it is in */ groups?: string[]; error: string | null; version: string | null; pending: number; failed: number; activity: Activity[]; migrations: MigrationInfo[] }
 
 /** The bridge electron/preload.ts puts on the window (or the VS Code panel, apps/vscode/src/uiPanel.ts). */
 type Bridge = {
@@ -325,6 +332,11 @@ type Api = {
   rulesSave(path: string, rules: RulesConfig): Promise<RulesView>
   /** The rules on every versioned and repeatable script */
   lint(path: string): Promise<LintReport>
+  testsFiles(path: string): Promise<TestFiles>
+  testsRun(path: string, o: { class?: string; test?: string; withoutDotnet?: boolean }): Promise<TestReport>
+  testsPrepare(path: string): Promise<void>
+  /** writes an example; returns the files */
+  testsNew(path: string, kind: TestKind): Promise<string[]>
 }
 
 const real: Api = {
@@ -405,6 +417,10 @@ const real: Api = {
   rulesGet: (path) => invoke('rules_get', { path }),
   rulesSave: (path, rules) => invoke('rules_save', { path, rules }),
   lint: (path) => invoke('lint', { path }),
+  testsFiles: (path) => invoke('tests_files', { path }),
+  testsRun: (path, o) => invoke('tests_run', { path, ...o }),
+  testsPrepare: (path) => invoke('tests_prepare', { path }),
+  testsNew: (path, kind) => invoke('tests_new', { path, kind }),
 }
 
 /* ---------- fake: seeded, in memory, same behaviour shape ---------- */
@@ -480,11 +496,21 @@ const fakeRules: RulesView = {
     ['drop-table', 'Drops a table', 'warn'], ['drop-column', 'Drops a column', 'warn'], ['truncate', 'Empties a table', 'warn'],
     ['delete-without-where', 'DELETE without WHERE removes every row', 'error'], ['update-without-where', 'UPDATE without WHERE changes every row', 'error'],
     ['table-without-primary-key', 'A new table without a primary key', 'warn'], ['grant-to-public', 'Grants to PUBLIC', 'warn'],
-  ] as const).map(([id, help, d]) => ({ id, help, engine: null, default: d, needs_pattern: false, severity: d, pattern: null }) as BuiltinRule)
-    .concat([{ id: 'table-names', help: 'New table names must match a pattern (set pattern = "regex")', engine: null, default: 'off', needs_pattern: true, severity: 'off', pattern: null },
-      { id: 'use-database', help: 'USE switches database: the rest of the script runs there (SQL Server, MySQL)', engine: null, default: 'warn', needs_pattern: false, severity: 'warn', pattern: null }]),
+  ] as const).map(([id, help, d]) => ({ id, help, engine: null, default: d, needs_pattern: false, sized: id === 'drop-table', min_rows: null, severity: d, pattern: null }) as BuiltinRule)
+    .concat([{ id: 'table-names', help: 'New table names must match a pattern (set pattern = "regex")', engine: null, default: 'off', needs_pattern: true, sized: false, min_rows: null, severity: 'off', pattern: null },
+      { id: 'use-database', help: 'USE switches database: the rest of the script runs there (SQL Server, MySQL)', engine: null, default: 'warn', needs_pattern: false, sized: false, min_rows: null, severity: 'warn', pattern: null }]),
   custom: [{ id: 'no-cascade', pattern: '\\bCASCADE\\b', message: 'Drop with CASCADE takes dependent objects along', severity: 'error' }],
 }
+
+const preview = new URLSearchParams(typeof location === 'undefined' ? '' : location.search)
+let fakePrepared = false
+let fakeTestFiles: TestFiles['files'] = preview.get('tests') === 'none' ? [] : [{ file: 'tests/Orders/discount.sql', kind: 'tsqlt' }, { file: 'tests/orders.sql', kind: 'sql' }, { file: 'tests/Shop.Tests/Shop.Tests.csproj', kind: 'dotnet' }]
+const fakeTests: TestCase[] = [
+  { kind: 'tsqlt', class: 'Orders', test: 'test discount is rounded', outcome: 'failed', message: 'Expected: <10.50> but was: <10.499>', duration_ms: 31, file: 'tests/Orders/discount.sql', line: 12 },
+  { kind: 'tsqlt', class: 'Orders', test: 'test total adds up', outcome: 'passed', duration_ms: 24, file: 'tests/Orders/discount.sql', line: 30 },
+  { kind: 'sql', class: 'tests', test: 'orders', outcome: 'skipped', message: 'later', duration_ms: 3, file: 'tests/orders.sql', line: 1 },
+  { kind: 'dotnet', class: 'Shop.Tests.OrderTests', test: 'Saves_an_order', outcome: 'passed', duration_ms: 190, file: 'tests/Shop.Tests/OrderTests.cs', line: 14 },
+]
 
 const fakeApi: Api = {
   rulesGet: async () => {
@@ -496,6 +522,7 @@ const fakeApi: Api = {
     for (const b of fakeRules.builtin) {
       b.severity = r.settings[b.id]?.severity ?? b.default
       b.pattern = r.settings[b.id]?.pattern ?? null
+      b.min_rows = r.settings[b.id]?.min_rows ?? null
       if (b.needs_pattern && b.severity !== 'off' && !b.pattern) throw fail('LIFTOFF_CONFIG', `[rules.${b.id}]: needs a pattern, e.g. pattern = "^[a-z][a-z0-9_]*$"`, 2)
     }
     fakeRules.custom = r.custom
@@ -512,8 +539,28 @@ const fakeApi: Api = {
       errors: 0, warnings: 1,
     }
   },
+  testsFiles: async () => ({ folder: 'tests', kinds: ['sql', 'pgtap', 'dotnet'], files: fakeTestFiles }),
+  testsRun: async (_p, o) => {
+    await wait(300)
+    if (preview.get('tests') === 'blocked' && !fakePrepared) return { environment: 'scratch', checks: [{ kind: 'tsqlt', ok: false, message: 'CLR is off on this server, and tSQLt needs it', fix: 'Run `liftoff test --prepare-server` once, with a login that has CONTROL SERVER' }], blocked: true, tests: [], passed: 0, failed: 0, skipped: 0, errors: 0 }
+    const tests = fakeTests.filter((t) => (!o.withoutDotnet || t.kind !== 'dotnet') && (!o.class || t.class === o.class) && (!o.test || t.test === o.test))
+    const n = (outcome: TestCase['outcome']) => tests.filter((t) => t.outcome === outcome).length
+    return { environment: 'scratch', checks: [], blocked: false, tests, passed: n('passed'), failed: n('failed'), skipped: n('skipped'), errors: 0 }
+  },
+  testsPrepare: async () => {
+    fakePrepared = true
+  },
+  testsNew: async () => {
+    fakeTestFiles = [{ file: 'tests/example.sql', kind: 'pgtap' }]
+    return ['tests/example.sql']
+  },
   overview: async (path) => {
     await wait()
+    if (preview.has('groups')) {
+      return ['customer-a', 'customer-b', 'customer-c', 'staging'].map((name, i): EnvironmentOverview => ({
+        name, role: 'prod', ...(i < 3 && { groups: ['customers'] }), error: i === 2 ? 'could not connect: timed out' : null, version: i === 2 ? null : '0003', pending: i === 1 ? 2 : 0, failed: 0, activity: [], migrations: i === 2 ? [] : fakeInfo('staging'),
+      }))
+    }
     if (path.includes('flyway')) throw fail('LIFTOFF_FLYWAY_PROJECT', 'This folder has a Flyway project. Convert its settings to open it in LiftOff.', 2)
     return fake.project.environments.filter((e) => e.role !== 'scratch').map((e): EnvironmentOverview => {
       if (e.name === 'production') return { name: e.name, role: e.role, error: "could not connect to 'production': timed out", version: null, pending: 0, failed: 0, activity: [], migrations: [] }

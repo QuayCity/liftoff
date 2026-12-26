@@ -25,7 +25,7 @@ changes). Drag a tab, or press Alt+Left / Alt+Right on it, to put the tabs in th
 Each project keeps its own screen while you look at another, and the open projects come back
 when LiftOff starts again (after an update too), each on the screen it was on. The sidebar on the left has the
 workspaces: **Overview**, **Changes**, **Environments**, **Compare**, **Scripts**, **Rules**,
-**Commit**, **History** and **Pipelines** (Ctrl+1 to Ctrl+9). It shows only icons (hover one for
+**Commit**, **History**, **Pipelines** and **Tests** (Ctrl+1 to Ctrl+9, and Ctrl+0). It shows only icons (hover one for
 its name); the button at its foot widens it to show the names too, and the app remembers your
 choice. The gear at the foot of the sidebar opens [Project settings](#settings); the gear in the
 title bar (and on the start page) opens **App settings**, for LiftOff itself.
@@ -51,6 +51,8 @@ Where every environment stands, read from its databases. Scratch databases are l
 
 - **A card per environment**: the version it is at, how many scripts wait (or **Up to date**, or
   how many failed), and its last run: when and by whom. One that cannot be reached says why.
+- **A card per [group](configuration.md#groups-of-environments)**: how many environments it has, and
+  how many wait, failed or cannot be reached. **Show** opens it.
 - **Where each script is**: the latest 12 scripts (or all of them) against every environment, with
   their state on each. What has reached test but not production, at a glance.
 - **Activity**: the runs on every environment, newest first, from each database's
@@ -214,6 +216,13 @@ Renames are followed. Objects not committed yet say so.
 Writes the file for GitHub Actions, Azure DevOps, GitLab CI or Jenkins (**Runs on**): pick
 the environments to deploy to, in order, and the branch that deploys. It shows the **Workflow
 preview** and the secrets to add, then writes it where that system looks for it. See [Teams, branches and pipelines](teams-and-pipelines.md#pipelines).
+
+## Tests
+
+The project's [unit tests](tests.md). **Run the tests** rebuilds the scratch database and runs them;
+click a result for its message and place, or to run that test again. .NET test projects run only
+after you agree. When something is missing it says what to do, and for tSQLt **Prepare the server**
+does it. In a project without tests, **Write an example** makes the first one.
 
 ## Settings
 

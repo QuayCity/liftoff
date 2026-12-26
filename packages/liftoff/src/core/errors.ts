@@ -26,6 +26,10 @@ export type ErrorCode =
   | 'LIFTOFF_REQUIRE'
   /** an undo script fails, or leaves something behind (check --undo) */
   | 'LIFTOFF_UNDO'
+  /** liftoff test: a test failed */
+  | 'LIFTOFF_TEST_FAILED'
+  /** liftoff test: a test could not run, or something the tests need is missing */
+  | 'LIFTOFF_TEST_ERROR'
   | 'LIFTOFF_GIT'
   | 'LIFTOFF_GIT_PUSH_REJECTED'
   | 'LIFTOFF_GIT_NOT_A_REPOSITORY'

@@ -10,12 +10,13 @@ import { spawn } from 'node:child_process'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
-import { Config, init, saveEnvironment, type Environment, type Role } from '../src/core/config.ts'
+import { Config, init, saveEnvironment, saveRules, type Environment, type Role } from '../src/core/config.ts'
 import { open } from '../src/core/db.ts'
 import { MigrationError } from '../src/core/errors.ts'
 import * as checks from '../src/core/checks.ts'
 import * as diff from '../src/core/diff.ts'
 import * as model from '../src/core/model.ts'
+import { parseRules } from '../src/core/rules.ts'
 import * as runner from '../src/core/runner.ts'
 
 // Test environments stay out of this computer's keychain.
@@ -248,4 +249,61 @@ export async function referenceRows(p: ReturnType<typeof project>): Promise<void
   await assert.rejects(diff.devVsMigrations(p.cfg(), 'dev', 'scratch'), /loose.*key/i)
   fs.writeFileSync(file, `${conf}\n[[reference_data]]\ntable = "nowhere"\n`)
   assert.ok((await diff.devVsMigrations(p.cfg(), 'dev', 'scratch')).not_compared.some((n) => /nowhere/.test(n)))
+}
+
+/** check --rules says how many rows a table has, and min_rows leaves out small ones. */
+export async function sizes(p: ReturnType<typeof project>, analyze: string): Promise<void> {
+  p.write('V1__big.sql', `create table big (id int not null primary key);\n${Array.from({ length: 30 }, (_, i) => `insert into big values (${i});\n`).join('')}`)
+  await runner.migrate(p.cfg(), 'test')
+  if (analyze) await sql(p.cfg(), 'test', analyze)
+  p.write('V2__drop.sql', 'drop table big;\n')
+  const findings = async () => (await checks.check(p.cfg(), 'test', undefined, { rules: true })).rules!.findings.filter((f) => f.rule === 'drop-table')
+  const [f] = await findings()
+  assert.match(f.message, /\(it has about 30 rows\)/)
+  const cfg = p.cfg()
+  saveRules(cfg.root, parseRules({ 'drop-table': { min_rows: 31 } }))
+  assert.deepEqual(await findings(), [])
+}
+
+/** -- liftoff:batch on a table with 25 rows. `update` and `remove` limit themselves to 10 rows: `set` and `where` go in the UPDATE. */
+export async function batches(p: ReturnType<typeof project>, update: (set: string, where: string) => string, remove: string): Promise<void> {
+  const cfg = p.cfg()
+  const said: string[] = []
+  const migrate = () => runner.migrate(cfg, 'test', {}, (_l, m) => said.push(m))
+  const state = async (script: string) => (await runner.info(cfg, 'test')).find((i) => i.script === script)?.state
+  const numbers = async (q: string) => {
+    const c = await open('test', cfg.env('test'))
+    try {
+      return (await c.query(q)).flat().map(Number)
+    } finally {
+      await c.close()
+    }
+  }
+  p.write('V1__jobs.sql', `create table jobs (id int not null primary key, done int not null, n int not null);\n${Array.from({ length: 25 }, (_, i) => `insert into jobs values (${i}, 0, 0);\n`).join('')}`)
+  p.write('V2__done.sql', `-- liftoff:batch 10 pause 1s\n${update('done = 1, n = n + 1', 'done = 0')};\n`)
+  const t = Date.now()
+  await migrate()
+  assert.ok(Date.now() - t >= 3000, 'waits between batches')
+  assert.deepEqual(await numbers('select sum(done), sum(n), max(n) from jobs'), [25, 25, 1])
+  assert.ok(said.some((m) => /25 row\(s\) in 3 batch\(es\)/.test(m)), said.join('\n'))
+  assert.equal(await state('V2__done.sql'), 'applied')
+
+  // The same rows again and again: stopped, and the script stays pending.
+  p.write('V3__again.sql', `-- liftoff:batch 10\n${update('done = 1, n = n + 1', 'done = 1')};\n`)
+  await assert.rejects(migrate(), /keeps changing the same rows/)
+  assert.equal(await state('V3__again.sql'), 'pending')
+  // More rows than it says: rolled back.
+  p.write('V3__again.sql', `-- liftoff:batch 5\n${update('done = 2', 'done = 1')};\n`)
+  await assert.rejects(migrate(), /changes 10 rows, more than the 5/)
+  assert.deepEqual(await numbers('select max(done) from jobs'), [1])
+  // Not safe to repeat: said before anything runs.
+  p.write('V3__again.sql', 'create table not_made (id int);\n')
+  p.write('V4__unsafe.sql', `-- liftoff:batch 10\n${update('n = n + 1', 'n < 100')};\n`)
+  await assert.rejects(migrate(), /V4__unsafe\.sql.*leave out the rows that are done/s)
+  assert.equal(await state('V3__again.sql'), 'pending')
+
+  p.remove('V4__unsafe.sql')
+  p.write('V3__again.sql', `-- liftoff:batch 10\n${remove};\n`)
+  await migrate()
+  assert.deepEqual(await numbers('select count(*) from jobs'), [0])
 }

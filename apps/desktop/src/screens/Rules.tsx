@@ -11,9 +11,9 @@ import { RuleFindings } from './Checks'
 const severities: Severity[] = ['off', 'info', 'warn', 'error']
 const severityText: Record<Severity, string> = { off: 'Off', info: 'Info', warn: 'Warning', error: 'Error (stops)' }
 
-type Form = { builtin: Record<string, { severity: Severity; pattern: string }>; custom: CustomRule[] }
+type Form = { builtin: Record<string, { severity: Severity; pattern: string; minRows: string }>; custom: CustomRule[] }
 const formOf = (v: RulesView): Form => ({
-  builtin: Object.fromEntries(v.builtin.map((r) => [r.id, { severity: r.severity, pattern: r.pattern ?? '' }])),
+  builtin: Object.fromEntries(v.builtin.map((r) => [r.id, { severity: r.severity, pattern: r.pattern ?? '', minRows: r.min_rows === null ? '' : String(r.min_rows) }])),
   custom: v.custom,
 })
 
@@ -62,13 +62,14 @@ export function Rules({ project, onDirty }: { project: Project; onDirty: (dirty:
     !/^[a-z0-9][a-z0-9-]*$/.test(c.id) ? 'Lower-case letters, digits and -.'
       : form.builtin[c.id] || form.custom.findIndex((x) => x.id === c.id) !== i ? 'Already used by another rule.'
         : undefined
-  const valid = view.builtin.every((r) => !patternError(r.id)) && form.custom.every((c, i) => !customError(c, i) && c.pattern.trim() && c.message.trim())
+  const rowsError = (id: string) => (/^\d*$/.test(form.builtin[id].minRows.trim()) ? undefined : 'Enter a whole number.')
+  const valid = view.builtin.every((r) => !patternError(r.id) && !rowsError(r.id)) && form.custom.every((c, i) => !customError(c, i) && c.pattern.trim() && c.message.trim())
 
   const save = async () => {
     setSaving(true)
     setSaveError(null)
     try {
-      const settings = Object.fromEntries(Object.entries(form.builtin).map(([id, f]) => [id, { severity: f.severity, ...(f.pattern.trim() && { pattern: f.pattern.trim() }) }]))
+      const settings = Object.fromEntries(Object.entries(form.builtin).map(([id, f]) => [id, { severity: f.severity, ...(f.pattern.trim() && { pattern: f.pattern.trim() }), ...(f.minRows.trim() && { min_rows: Number(f.minRows) }) }]))
       show(await api.rulesSave(project.root, { settings, custom: form.custom.map((c) => ({ ...c, pattern: c.pattern.trim(), message: c.message.trim() })) }))
       toast({ tone: 'success', title: 'Rules saved to liftoff.toml' })
     } catch (e) {
@@ -119,6 +120,13 @@ export function Rules({ project, onDirty }: { project: Project; onDirty: (dirty:
                         {f.severity !== r.default && <Badge tone="accent">changed</Badge>}
                       </div>
                       <p className="text-muted">{r.help}</p>
+                      {r.sized && f.severity !== 'off' && (
+                        <label className="mt-1 flex items-center gap-2 text-xs text-muted">
+                          Only tables with at least
+                          <Input inputMode="numeric" className="w-28" aria-label={`Rows for ${r.id}`} aria-invalid={!!rowsError(r.id)} value={f.minRows} placeholder="any" onChange={(e) => setBuiltin(r.id, { minRows: e.target.value })} />
+                          rows{rowsError(r.id) && <span className="text-danger">{rowsError(r.id)}</span>}
+                        </label>
+                      )}
                       {r.needs_pattern && f.severity !== 'off' && (
                         <div className="mt-1 max-w-sm">
                           <Field label="Pattern (regular expression)" error={patternError(r.id)}>

@@ -99,6 +99,18 @@ Names use letters, digits, `-` and `_`.
 `NAME` when LiftOff connects. If the variable is not set, only that environment fails, with a
 message naming the variable.
 
+## Groups of environments
+
+The same database many times, one per customer or per region, can be a group:
+
+```toml
+[groups.customers]
+environments = ["customer-*"]        # names, or patterns with * and ?
+```
+
+`liftoff -e customers migrate` then runs on all of them (see
+[Many databases at once](deploying.md#many-databases-at-once)).
+
 ## Connection URLs
 
 You do not have to write URLs by hand: the desktop app's connection dialog asks for the server,
@@ -251,6 +263,30 @@ it again. In `liftoff.user.toml` the line `password_for` holds that server; a pa
 there by hand, without that line, is used for whatever the URL says. A keychain password saved
 before version 0.6.2 is tied to the server it is first used for.
 
+### From a vault: `password_command`
+
+A command that prints the password, for one that lives in a vault. LiftOff runs it when it connects
+and keeps the answer in memory for five minutes. In `liftoff.user.toml`:
+
+```toml
+[environments.prod]
+password_command = "az keyvault secret show --vault-name shop --name db-prod --query value -o tsv"
+```
+
+| vault | command |
+| --- | --- |
+| Azure Key Vault | `az keyvault secret show --vault-name shop --name db-prod --query value -o tsv` |
+| AWS Secrets Manager | `aws secretsmanager get-secret-value --secret-id db-prod --query SecretString --output text` |
+| HashiCorp Vault | `vault kv get -field=password secret/db-prod` |
+| 1Password | `op read op://Shop/db-prod/password` |
+
+It must print the password on one line and nothing else, within 30 seconds, without asking
+anything. What it prints is never shown or logged.
+
+The command runs on your computer, so it cannot come with a project: LiftOff refuses it in
+`liftoff.toml`, and in a `liftoff.user.toml` that is in git. In a pipeline, use the variable
+`LIFTOFF_ENV_<NAME>_PASSWORD_COMMAND`.
+
 ## Environment variables
 
 ### Overriding an environment
@@ -262,6 +298,7 @@ For an environment named `test`:
 | `LIFTOFF_ENV_TEST_URL` | its `url` |
 | `LIFTOFF_ENV_TEST_USER` | its `user` |
 | `LIFTOFF_ENV_TEST_PASSWORD` | its `password` |
+| `LIFTOFF_ENV_TEST_PASSWORD_COMMAND` | its `password_command`; the password itself wins |
 
 The name is upper case, with `-` as `_`: environment `pre-prod` is `LIFTOFF_ENV_PRE_PROD_…`.
 This is how the generated CI workflow passes passwords: as repository secrets named
@@ -310,6 +347,10 @@ brought from Flyway run unchanged.
 Once a project has any placeholders, a `${name}` with no value is an error that names it, and
 nothing runs. A project without placeholders runs its scripts untouched, so `${` in a string is
 left alone.
+
+## Unit tests
+
+The folder with the tests, and the install script of tSQLt: `[test]`. See [Unit tests](tests.md#settings).
 
 ## Rules
 

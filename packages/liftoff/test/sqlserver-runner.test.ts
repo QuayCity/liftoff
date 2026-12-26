@@ -7,7 +7,7 @@ import { saveProject } from '../src/core/config.ts'
 import { LiftoffError, MigrationError } from '../src/core/errors.ts'
 import * as runner from '../src/core/runner.ts'
 import { SqlServerConn } from '../src/core/sqlserver.ts'
-import { killedRun, limitsAndConditions, lostConnection, referenceRows, project, sql, succeeds, msDatabases } from './helpers.ts'
+import { batches, sizes, killedRun, limitsAndConditions, lostConnection, referenceRows, project, sql, succeeds, msDatabases } from './helpers.ts'
 
 const base = process.env.LIFTOFF_TEST_MSSQL
 
@@ -192,4 +192,14 @@ test('SQL Server: the connection is lost during a script; a file with a byte ord
 test('SQL Server: the process is killed after a script committed by itself', { skip: !base && 'set LIFTOFF_TEST_MSSQL' }, async () => {
   await msDatabases(base!, ['lost_test'])
   await killedRun(project('sqlserver', [['test', `${base};databaseName=lost_test`, 'test']]), "create table half (id int);\ncommit;\nwaitfor delay '00:00:20';\n")
+})
+
+test('SQL Server: rules know how big a table is', { skip: !base && 'set LIFTOFF_TEST_MSSQL' }, async () => {
+  await msDatabases(base!, ['lost_test'])
+  await sizes(project('sqlserver', [['test', `${base};databaseName=lost_test`, 'test']]), '')
+})
+
+test('SQL Server: a data change in batches', { skip: !base && 'set LIFTOFF_TEST_MSSQL' }, async () => {
+  await msDatabases(base!, ['lost_test'])
+  await batches(project('sqlserver', [['test', `${base};databaseName=lost_test`, 'test']]), (set, where) => `update top (10) j set ${set} from dbo.jobs as j where ${where}`, 'delete top (10) from jobs where id >= 0')
 })

@@ -100,6 +100,24 @@ message = "no cascading deletes: delete the children in the script"
 severity = "warn"             # default warn
 ```
 
+### Only for big tables
+
+Building an index locks a table: a problem with 40 million rows, not with 40. The rules about one
+table take `min_rows`:
+
+```toml
+[rules.blocking-index]
+severity = "error"
+min_rows = 1000000
+```
+
+`liftoff -e prod check` then asks prod how big its tables are (from the statistics the database
+keeps, so without counting) and leaves out findings about smaller ones. It also puts the size in the
+message: "(it has about 41 million rows)". A table whose size is not known counts as big. `lint`
+has no database to ask, so it reports the finding whatever the size.
+
+### Custom rules
+
 A custom rule is a regular expression (case does not matter) matched against the SQL without
 comments and strings; each match is a finding on its line. The `[rules]` table can also go in
 `liftoff.user.toml`, to try a setting before sharing it.

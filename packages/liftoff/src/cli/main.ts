@@ -3,13 +3,14 @@
 // --output-type json, one JSON object per command on stdout; progress on stderr; stable exit
 // codes; never prompts.
 
+import { AsyncLocalStorage } from 'node:async_hooks'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { parseArgs, type ParseArgsConfig } from 'node:util'
 import * as activity from '../core/activity.ts'
 import * as checks from '../core/checks.ts'
 import * as ci from '../core/ci.ts'
-import { Config, defaultSchemas, init, PROJECT_FILE, readSettings, saveSettings, type Environment, type Role, type SettingsChange } from '../core/config.ts'
+import { Config, defaultSchemas, init, PROJECT_FILE, readSettings, redactUrl, saveSettings, splitPassword, type Environment, type Role, type SettingsChange } from '../core/config.ts'
 import { connecting, ENGINES, engineById, engineForUrl, engineOf, open } from '../core/db.ts'
 import * as compare from '../core/compare.ts'
 import { DataSession } from '../core/datacompare.ts'
@@ -25,6 +26,8 @@ import * as rules from '../core/rules.ts'
 import { VERSION } from '../core/version.ts'
 import * as runner from '../core/runner.ts'
 import { createSample } from '../core/sample.ts'
+import { serveMcp } from './mcp.ts'
+import * as tests from '../core/tests.ts'
 import { FlywayArgError, translate, type Adhoc } from './flyway-args.ts'
 import { serve } from '../host/serve.ts'
 
@@ -66,7 +69,18 @@ const GLOBAL: Record<string, OptionSpec> = {
   version: { type: 'boolean', short: 'V', help: 'Show the version' },
 }
 
-const log: runner.Log = (level, msg) => process.stderr.write(level === 'warn' ? `warning: ${msg}\n` : `${msg}\n`)
+/** The environment a line is about, when a group runs. */
+const current = new AsyncLocalStorage<string>()
+const log: runner.Log = (level, msg) => {
+  const of = current.getStore()
+  process.stderr.write(`${of ? `[${of}] ` : ''}${level === 'warn' ? 'warning: ' : ''}${msg}\n`)
+}
+
+/** Commands that also take a group (`[groups.<name>]`) after -e. */
+const GROUP: Record<string, OptionSpec> = {
+  parallel: { type: 'string', help: 'With a group of environments: how many at the same time [default: 1]', value: 'N' },
+  'continue-on-error': { type: 'boolean', help: 'With a group of environments: go on with the others when one fails' },
+}
 
 const str = (v: Values, k: string) => v[k] as string | undefined
 const flag = (v: Values, k: string) => v[k] === true
@@ -246,7 +260,7 @@ const COMMANDS: Record<string, Command> = {
       const misnamed = misnamedNote(cfg.migrationsDir()) ?? null
       const notes = [versionNote(scripts), runner.encodingNoteFor(cfg, scripts)].filter((n): n is string => !!n)
       return [
-        { engine: p.engine, environments: list, migrations: p.migrations, name: p.name, schemas: p.schemas, has_scripts: hasScripts, notes, misnamed },
+        { engine: p.engine, environments: list, groups: Object.fromEntries(Object.keys(cfg.groups).map((g) => [g, cfg.groupMembers(g)])), migrations: p.migrations, name: p.name, schemas: p.schemas, has_scripts: hasScripts, notes, misnamed },
         [`${p.name} (${p.engine}, scripts in ${p.migrations})`, text, ...[...notes, misnamed].filter((n) => n).map((n) => `note: ${n}`)].filter(Boolean).join('\n'),
       ]
     },
@@ -268,6 +282,7 @@ const COMMANDS: Record<string, Command> = {
   },
   info: {
     help: 'List every migration and its state on the environment',
+    options: GROUP,
     async run(ctx) {
       const infos = await runner.info(load(ctx), ctx.env, log)
       return [infos, infoTable(infos)]
@@ -296,6 +311,7 @@ const COMMANDS: Record<string, Command> = {
   migrate: {
     help: 'Run pending migrations',
     options: {
+      ...GROUP,
       'out-of-order': { type: 'boolean', help: 'Also run scripts older than the latest applied version' },
       target: { type: 'string', help: 'Stop after this version' },
       'accept-differences': { type: 'boolean', help: 'A database with objects that differ from the baseline script: record the baseline anyway (the differences show up as drift)' },
@@ -327,6 +343,7 @@ const COMMANDS: Record<string, Command> = {
   check: {
     help: 'Pre-deploy checks: drift, what the pending scripts change, the dry-run script, and the rules on the pending scripts. With no flags, runs all four. Exits 13 when drift is found, 15 when a rule at error severity fires, 18 when an undo script does not work (--undo).',
     options: {
+      ...GROUP,
       drift: { type: 'boolean', help: 'Compare the environment with what its applied scripts build' },
       rules: { type: 'boolean', help: 'The rules (liftoff lint) on the scripts still pending on the environment' },
       changes: { type: 'boolean', help: 'What the pending scripts will change' },
@@ -347,8 +364,7 @@ const COMMANDS: Record<string, Command> = {
         const text = cmp.changes.map((c) => `  ${kindOf(c)} ${c.name}${c.destructive ? '  (may lose data)' : ''}`).join('\n')
         if (!cmp.changes.length) return [cmp, 'The migration scripts cover the schema model']
         const err = modelAheadError(cmp.changes.map((c) => c.name))
-        process.stdout.write(ctx.json ? `${JSON.stringify({ ok: false, result: cmp, error: err.report() })}\n` : `Not covered by a migration script:\n${text}\n`)
-        throw new Reported(err)
+        throw new Reported(err, cmp, `Not covered by a migration script:\n${text}`)
       }
       const all = !(flag(v, 'drift') || flag(v, 'changes') || flag(v, 'dry-run') || flag(v, 'rules') || flag(v, 'undo'))
       if ((str(v, 'fix-scripts') || flag(v, 'keep')) && !all && !flag(v, 'drift')) throw new UsageError('--fix-scripts and --keep go with --drift')
@@ -398,9 +414,7 @@ const COMMANDS: Record<string, Command> = {
       if (r.dry_run_sql !== null) text.push(`Dry run:\n${r.dry_run_sql}`)
       const failure = checks.hasDrift(r) && !kept ? driftError(r.environment) : r.rules?.errors ? rules.rulesError(r.rules) : checks.badUndos(r).length ? undoError(checks.badUndos(r)) : undefined
       if (failure) {
-        // The report is the useful part: print it, then fail with the exit code.
-        process.stdout.write(ctx.json ? `${JSON.stringify({ ok: false, result: { ...r, ...extra }, error: failure.report() })}\n` : `${text.join('\n')}\n`)
-        throw new Reported(failure)
+        throw new Reported(failure, { ...r, ...extra }, text.join('\n'))
       }
       return [{ ...r, ...extra }, text.join('\n')]
     },
@@ -432,15 +446,65 @@ const COMMANDS: Record<string, Command> = {
       }
       writeSarif(cfg, r, str(v, 'sarif'))
       const text = [...r.findings.map(findingLine), `${r.scripts.length} script(s): ${r.errors} error(s), ${r.warnings} warning(s)`].join('\n')
-      if (r.errors) {
-        process.stdout.write(ctx.json ? `${JSON.stringify({ ok: false, result: r, error: rules.rulesError(r).report() })}\n` : `${text}\n`)
-        throw new Reported(rules.rulesError(r))
+      if (r.errors) throw new Reported(rules.rulesError(r), r, text)
+      return [r, text]
+    },
+  },
+  test: {
+    help: 'Build the scratch database from the migrations and run the tests in the tests folder on it: tSQLt, pgTAP, utPLSQL, plain SQL and .NET. Exits 19 when a test fails, 20 when one could not run',
+    options: {
+      scratch: { type: 'string', help: 'Scratch environment to build and test on (default: the first with role "scratch"); never another role', value: 'ENV' },
+      class: { type: 'string', help: 'Only the test classes with this name (* and ? may be in it)', value: 'NAME' },
+      test: { type: 'string', help: 'Only the tests with this name (* and ? may be in it)', value: 'NAME' },
+      path: { type: 'string', help: 'Only the tests in this file or folder', value: 'PATH' },
+      'no-rebuild': { type: 'boolean', help: 'Use the scratch database as it is, without running the migrations again' },
+      'no-dotnet': { type: 'boolean', help: 'Leave the .NET test projects out' },
+      check: { type: 'boolean', help: 'Only check that the tests can run here (tSQLt, CLR, extensions, the .NET SDK), and stop' },
+      list: { type: 'boolean', help: 'List the test files and the tests in them, and stop' },
+      'require-tests': { type: 'boolean', help: 'Fail (exit 20) when there are no tests' },
+      junit: { type: 'string', help: 'Also write the results as JUnit XML to this file, for CI servers', value: 'FILE' },
+      report: { type: 'string', help: 'Also write a self-contained HTML report to this file', value: 'FILE' },
+      new: { type: 'string', help: 'Write an example test to start from, and stop: sql, tsqlt, pgtap, utplsql or dotnet', value: 'KIND' },
+      'prepare-server': { type: 'boolean', help: 'SQL Server: make the server of the scratch database ready for tSQLt, once (its PrepareServer.sql: CLR on, its key trusted; needs CONTROL SERVER), and stop' },
+    },
+    async run(ctx, v) {
+      const cfg = load(ctx)
+      const kind = str(v, 'new')
+      if (kind) {
+        const files = tests.newTest(cfg, kind)
+        return [{ files }, `Wrote ${files.join(', ')}`]
       }
+      if (flag(v, 'list')) {
+        const files = tests.listTests(cfg)
+        return [{ folder: cfg.test.folder, files }, files.map((f) => `${f.file}  (${tests.KIND_NAMES[f.kind]})${f.tests.map((t) => `\n  ${t.class} / ${t.test}`).join('')}`).join('\n') || `There are no tests in ${cfg.test.folder}`]
+      }
+      const opts: tests.TestOptions = { scratch: str(v, 'scratch') ?? ctx.env, class: str(v, 'class'), test: str(v, 'test'), path: str(v, 'path'), rebuild: !flag(v, 'no-rebuild'), ...(flag(v, 'no-dotnet') && { kinds: ['sql', 'tsqlt', 'pgtap', 'utplsql'] }) }
+      if (flag(v, 'prepare-server')) {
+        await tests.prepareServer(cfg, opts, log)
+        return [null, 'The server is ready for tSQLt']
+      }
+      if (flag(v, 'check')) {
+        const checks = await tests.check(cfg, opts)
+        const text = tests.checkText(checks).join('\n') || 'The tests need nothing special'
+        if (checks.some((c) => !c.ok)) throw new Reported(new LiftoffError('LIFTOFF_TEST_ERROR', 20, 'something the tests need is missing'), { checks }, text)
+        return [{ checks }, text]
+      }
+      const r = await tests.run(cfg, opts, log)
+      for (const [o, write] of [['junit', () => tests.junit(r)], ['report', () => tests.testsHtml(r, cfg.project.name, new Date().toISOString())]] as const) {
+        const file = str(v, o)
+        if (!file) continue
+        fs.writeFileSync(file, write())
+        log('info', `${o === 'junit' ? 'JUnit results' : 'Report'} written to ${file}`)
+      }
+      const error = tests.testsError(r, flag(v, 'require-tests') || !!(opts.class ?? opts.test ?? opts.path))
+      const text = r.tests.length || r.blocked ? tests.testText(r) : r.environment ? 'No test matches' : `There are no tests in ${cfg.test.folder}`
+      if (error) throw new Reported(error, r, text)
       return [r, text]
     },
   },
   validate: {
     help: 'Check applied scripts against the files: failures, edits, missing files, out-of-order scripts',
+    options: GROUP,
     async run(ctx) {
       const infos = await runner.validateEnv(load(ctx), ctx.env, log)
       return [infos, `${infos.length} script(s) checked; no problems`]
@@ -593,6 +657,7 @@ const COMMANDS: Record<string, Command> = {
       branch: { type: 'string', default: 'main', help: 'The branch whose pushes deploy' },
       'no-checks': { type: 'boolean', help: 'Leave out validate and the drift check' },
       model: { type: 'string', default: 'off', help: 'Pull requests and the schema model: off, check (fail when a model change has no migration script) or generate (write it and commit it to the pull request)' },
+      'no-tests': { type: 'boolean', help: 'Pull requests do not run the unit tests (liftoff test); they do when the project has any' },
       'test-undo': { type: 'boolean', help: 'Pull requests also try the undo scripts they add (check --undo) on a throwaway database' },
       install: { type: 'string', default: ci.DEFAULT_INSTALL, help: 'Command that installs liftoff on the runner' },
       write: { type: 'boolean', help: 'Write the file where the platform looks for it: .github/workflows/liftoff.yml, azure-pipelines.yml, .gitlab-ci.yml or Jenkinsfile (otherwise print it)' },
@@ -606,7 +671,10 @@ const COMMANDS: Record<string, Command> = {
       if (m !== 'off' && m !== 'check' && m !== 'generate') throw new UsageError(`--model must be off, check or generate, not '${m}'`)
       const platform = str(v, 'platform') as ci.Platform
       if (!Object.hasOwn(ci.PLATFORMS, platform)) throw new UsageError(`--platform must be ${Object.keys(ci.PLATFORMS).join(', ')}, not '${platform}'`)
-      const yaml = ci.workflow(cfg, { stages, branch: str(v, 'branch')!, checks: !flag(v, 'no-checks'), install: str(v, 'install')!, model: m, undo: flag(v, 'test-undo'), platform })
+      const o: ci.CiOptions = { stages, branch: str(v, 'branch')!, checks: !flag(v, 'no-checks'), install: str(v, 'install')!, model: m, undo: flag(v, 'test-undo'), platform, tests: flag(v, 'no-tests') ? [] : tests.testKinds(cfg) }
+      const yaml = ci.workflow(cfg, o)
+      const missing = ci.missingForTests(o)
+      if (missing) log('warn', missing)
       if (flag(v, 'write')) {
         const written = ci.write(cfg, yaml, flag(v, 'force'), platform)
         return [{ written }, `Wrote ${written}`]
@@ -818,6 +886,26 @@ const COMMANDS: Record<string, Command> = {
       return [cmp, text || 'No differences']
     },
   },
+  mcp: {
+    help: 'Serve the checks of this project to a coding assistant (Model Context Protocol, on stdin and stdout): info, validate, lint, check, diff and generate. Nothing it offers changes a database other than dev and scratch',
+    async run(ctx) {
+      await serveMcp(process.stdin, (line) => process.stdout.write(line), async (tool, args) => {
+        const v: Values = Object.fromEntries(Object.entries({ ...args, ...tool.always }).map(([k, x]) => [k.replaceAll('_', '-'), x]))
+        const command = COMMANDS[tool.command]
+        for (const [k, o] of Object.entries(command.options ?? {})) v[k] = o.multiple && v[k] !== undefined ? [v[k] as string] : (v[k] ?? o.default)
+        let cfg: Config | undefined
+        try {
+          cfg = load(ctx)
+          const [, text] = await command.run({ ...ctx, env: args.environment as string | undefined }, v, undefined)
+          return { text: withoutConnections(text || 'Done', cfg), failed: false }
+        } catch (e) {
+          const text = e instanceof Reported ? `${e.text}\n${e.error.message}` : e instanceof UsageError ? e.message : asLiftoffError(e).message
+          return { text: withoutConnections(text, cfg), failed: true }
+        }
+      })
+      return [null, '']
+    },
+  },
   generate: {
     help: 'Write the next migration from the differences',
     options: {
@@ -854,7 +942,6 @@ const COMMANDS: Record<string, Command> = {
   },
 }
 
-/** The report was already printed on stdout; only the message (stderr) and the exit code are left. */
 /** `--sarif FILE`: the findings for code scanning, written before any exit code. */
 function writeSarif(cfg: Config, r: rules.LintReport, file: string | undefined): void {
   if (!file) return
@@ -866,12 +953,73 @@ function writeSarif(cfg: Config, r: rules.LintReport, file: string | undefined):
 const findingLine = (f: rules.Finding) =>
   `${`${f.script}:${f.line}`.padEnd(30)} ${(f.allowed !== undefined ? 'allowed' : f.severity).padEnd(7)} ${f.rule.padEnd(26)} ${f.message}${f.allowed ? `  (${f.allowed})` : ''}`
 
+/** Takes connection details out of what a coding assistant gets to see: URLs, servers and passwords. */
+function withoutConnections(text: string, cfg: Config | undefined): string {
+  const secrets = [...(cfg?.environments.values() ?? [])].flatMap((e) => {
+    const host = /^(?:jdbc:)?[a-z]+:(?:\w+:)?(?:\/\/|[^/@]*@\/?\/?)(?:[^@/]*@)?([^:/;,\\]+)/i.exec(redactUrl(e.url))?.[1]
+    return [e.password ?? splitPassword(e.url).password, host]
+  })
+  // Longest first; short ones (localhost aside, a word such as "app") would take ordinary text apart.
+  for (const s of secrets.filter((s): s is string => !!s && s.length > 3 && s !== 'localhost').sort((a, b) => b.length - a.length)) text = text.replaceAll(s, '(hidden)')
+  return text.replace(/\b(?:jdbc:)?(?:postgres(?:ql)?|mysql|sqlserver|oracle):[^\s'"]+/gi, '(hidden)')
+}
+
+/** A failure whose report is the useful part: it goes to stdout like an answer, then the command fails with the error's exit code. */
 class Reported extends Error {
   readonly error: LiftoffError
-  constructor(error: LiftoffError) {
+  readonly result: unknown
+  readonly text: string
+  constructor(error: LiftoffError, result: unknown, text: string) {
     super(error.message)
     this.error = error
+    this.result = result
+    this.text = text
   }
+}
+
+type GroupResult = { environment: string; ok: boolean; result?: unknown; error?: ReturnType<LiftoffError['report']> }
+
+/** Runs a command on each environment of a group: in turn, or `--parallel` at the same time; stops at the first failure unless told to go on. */
+async function runGroup(group: string, name: string, command: Command, ctx: Ctx, v: Values): Promise<Answer> {
+  const parallel = Number(str(v, 'parallel') ?? 1)
+  if (!Number.isInteger(parallel) || parallel < 1) throw new UsageError('--parallel must be a whole number, 1 or more')
+  if (parallel > 1 && name === 'check') throw new UsageError('check uses the scratch database, so it does the environments of a group one at a time')
+  if (flag(v, 'keep')) throw new UsageError('--keep works on one environment, not on a group')
+  const members = load(ctx).groupMembers(group)
+  const done = new Map<string, GroupResult & { text: string; failure?: LiftoffError }>()
+  const waiting = [...members]
+  let failed = false
+  const work = async () => {
+    for (let env = waiting.shift(); env !== undefined && !(failed && !flag(v, 'continue-on-error')); env = waiting.shift()) {
+      const mine = { ...v }
+      // A file per environment: report.html -> report-customer-a.html
+      for (const o of ['report', 'sarif', 'fix-scripts']) {
+        const file = str(v, o)
+        if (file) mine[o] = o === 'fix-scripts' ? path.join(file, env) : path.join(path.dirname(file), `${path.parse(file).name}-${env}${path.extname(file)}`)
+      }
+      try {
+        const [result, text] = await current.run(env, () => command.run({ ...ctx, env }, mine, undefined))
+        done.set(env, { environment: env, ok: true, result, text })
+      } catch (e) {
+        if (e instanceof UsageError) throw e
+        failed = true
+        const failure = e instanceof Reported ? e.error : asLiftoffError(e)
+        done.set(env, { environment: env, ok: false, ...(e instanceof Reported && { result: e.result }), error: failure.report(), failure, text: e instanceof Reported ? e.text : '' })
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(parallel, members.length) }, work))
+  const list = members.flatMap((m) => done.get(m) ?? [])
+  const bad = list.filter((r) => r.failure)
+  const result = { group, environments: list.map(({ text: _, failure: __, ...r }) => r), not_run: members.filter((m) => !done.has(m)) }
+  const width = Math.max(...members.map((m) => m.length)) + 2
+  const text = [
+    ...list.filter((r) => r.text).flatMap((r) => [`== ${r.environment} ==`, r.text, '']),
+    ...members.map((m) => `${m.padEnd(width)}${!done.has(m) ? 'not run' : (done.get(m)!.failure ? `FAILED  ${done.get(m)!.failure!.message.split('\n')[0]}` : 'ok')}`),
+  ].join('\n')
+  if (!bad.length) return [result, text]
+  const first = bad[0].failure!
+  throw new Reported(new LiftoffError(first.code, first.exitCode, `${name} failed on ${bad.length} of ${members.length} environments: ${bad.map((r) => r.environment).join(', ')}`), result, text)
 }
 
 /** The changes from the dev database or from the schema model (--from), against the migrations. */
@@ -994,12 +1142,15 @@ async function main(argv: string[]): Promise<number> {
       statementTimeout,
       adhoc,
     }
-    const [result, text] = await command.run(ctx, v, extra[0])
+    const group = command.options && 'parallel' in command.options && ctx.env !== undefined && adhoc.url === undefined && load(ctx).groups[ctx.env] ? ctx.env : undefined
+    if (!group) for (const o of Object.keys(GROUP)) if (v[o] !== undefined) throw new UsageError(`--${o} goes with a group of environments ([groups.<name>] in ${PROJECT_FILE})`)
+    const [result, text] = group ? await runGroup(group, found[0], command, ctx, v) : await command.run(ctx, v, extra[0])
     if (json) process.stdout.write(`${JSON.stringify({ ok: true, result })}\n`)
     else if (text) process.stdout.write(`${text}\n`)
     return 0
   } catch (e) {
     if (e instanceof Reported) {
+      process.stdout.write(json ? `${JSON.stringify({ ok: false, result: e.result, error: e.error.report() })}\n` : `${e.text}\n`)
       process.stderr.write(`error: ${e.error.message}\n`)
       return e.error.exitCode
     }
