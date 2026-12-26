@@ -45,7 +45,7 @@ function view(cfg: Config) {
     /** any versioned or baseline script yet (without: an existing database can be adopted) */
     has_scripts: scripts.some((x) => x.kind === 'versioned' || x.kind === 'baseline'),
     /** e.g. the numbering nearing 9999 */
-    notes: [versionNote(scripts)].filter((n): n is string => !!n),
+    notes: [versionNote(scripts), runner.encodingNoteFor(cfg, scripts)].filter((n): n is string => !!n),
     /** SQL files in the migrations folder that never run, by their names */
     misnamed: misnamedNote(cfg.migrationsDir()) ?? null,
     root: cfg.root,

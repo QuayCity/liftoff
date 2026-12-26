@@ -52,6 +52,11 @@ The SQLite tests need nothing: they use files in a temporary folder.
 | VS Code extension | `apps/vscode` | `npm test`, and `npm run test:vscode` (a real VS Code; first `npm run build` in apps/desktop and `npm run copy-ui` here, for the LiftOff panel) |
 | desktop app | `e2e` | `npx playwright test` (build the app first: `npm run build && npm run build:electron` in `apps/desktop`) |
 
+The **Versions** workflow runs the database tests on the oldest and newest supported version of each
+engine, every week and by hand (Actions > Versions > Run workflow; do that before a release). It also
+runs `test/upgrade.test.ts`, which needs `LIFTOFF_TEST_OLD`: a folder with released programs named
+`liftoff-<version>` (`.exe` on Windows).
+
 Tests that need a database skip themselves when its variable is not set. Set
 `LIFTOFF_TEST_KEYCHAIN=1` to also test the operating system's keychain.
 

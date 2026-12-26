@@ -46,6 +46,8 @@ export type Script = {
   path: string
   checksum: number
   sql: string
+  /** how the file is saved, when that is not plain UTF-8 */
+  encoding?: Encoding
   /** a baseline script that starts the numbering again (`-- liftoff:restart` in it) */
   restart?: boolean
   /** `-- liftoff:for <expression>`: the environments it runs on (by name or role); none: all */
@@ -98,9 +100,9 @@ export function scan(dir: string): Script[] {
     }
     const file = path.join(f.parentPath, f.name)
     const bytes = fs.readFileSync(file)
-    const sql = decode(bytes, f.name)
+    const { sql, encoding } = decode(bytes, f.name)
     const restart = parsed.kind === 'baseline' && new RegExp(`^${RESTART_MARK}\\b`, 'm').test(sql)
-    scripts.push({ kind: parsed.kind, version, description: parsed.description, fileName: f.name, path: file, checksum: checksum(Buffer.from(sql)), sql, restart, ...marks(sql, f.name, parsed.kind) })
+    scripts.push({ kind: parsed.kind, version, description: parsed.description, fileName: f.name, path: file, checksum: checksum(Buffer.from(sql)), sql, ...(encoding && { encoding }), restart, ...marks(sql, f.name, parsed.kind) })
   }
   for (const kind of ['versioned', 'undo', 'baseline'] as const) {
     const same = scripts.filter((s) => s.kind === kind).sort((a, b) => compareVersions(a.version, b.version))
@@ -119,13 +121,27 @@ export function scan(dir: string): Script[] {
 }
 
 /** UTF-8, or UTF-16 with its byte order mark (as SQL Server Management Studio saves). The mark is not part of the SQL. */
-function decode(bytes: Uint8Array, name: string): string {
+function decode(bytes: Uint8Array, name: string): { sql: string; encoding?: Encoding } {
   const utf16 = bytes[0] === 0xff && bytes[1] === 0xfe ? 'utf-16le' : bytes[0] === 0xfe && bytes[1] === 0xff ? 'utf-16be' : undefined
   try {
-    return new TextDecoder(utf16 ?? 'utf-8', { fatal: true }).decode(bytes)
+    const sql = new TextDecoder(utf16 ?? 'utf-8', { fatal: true }).decode(bytes)
+    return { sql, encoding: utf16 ? 'UTF-16' : bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf ? 'UTF-8 with a byte order mark' : undefined }
   } catch {
     throw configError(`${name} is not valid ${utf16 ? 'UTF-16' : 'UTF-8; save it as UTF-8 (an accent in an older encoding, such as Windows-1252, does this)'}`)
   }
+}
+
+export type Encoding = 'UTF-8 with a byte order mark' | 'UTF-16'
+
+/** A warning that names the files not saved as plain UTF-8; undefined when there are none. A script can allow it (`-- liftoff:allow file-encoding`). */
+export function encodingNote(files: Pick<Script, 'fileName' | 'encoding' | 'sql'>[]): string | undefined {
+  const odd = files.filter((f) => f.encoding && !/--[ \t]*liftoff:allow[ \t][^\r\n:]*\bfile-encoding\b/.test(f.sql))
+  if (!odd.length) return undefined
+  const shown = odd.slice(0, 5).map((f) => `${f.fileName}${f.encoding === 'UTF-16' ? ' (UTF-16)' : ''}`)
+  return (
+    `saved with a byte order mark: ${shown.join(', ')}${odd.length > 5 ? ` and ${odd.length - 5} more` : ''}. LiftOff runs them, but other tools may not` +
+    `${odd.some((f) => f.encoding === 'UTF-16') ? ', and git shows UTF-16 files as binary' : ''}. Save them as UTF-8 without signature; that is safe for scripts that ran already (their checksum stays the same)`
+  )
 }
 
 /** When a callback runs. */
@@ -146,7 +162,7 @@ const FLYWAY_EVENTS: Record<string, Event> = {
 }
 
 /** A callback: SQL that runs at an event, never recorded in the history table. */
-export type Callback = { event: Event; fileName: string; path: string; sql: string; for?: string; timeout?: number }
+export type Callback = { event: Event; fileName: string; path: string; sql: string; encoding?: Encoding; for?: string; timeout?: number }
 
 /** `after-migrate.sql` and `after-migrate__grants.sql` -> after-migrate; anything else: undefined. */
 export function callbackEvent(name: string): Event | undefined {
@@ -163,10 +179,10 @@ export function scanCallbacks(dir: string): Callback[] {
     const event = f.isFile() ? callbackEvent(f.name) : undefined
     if (!event) continue
     const file = path.join(f.parentPath, f.name)
-    const sql = decode(fs.readFileSync(file), f.name)
+    const { sql, encoding } = decode(fs.readFileSync(file), f.name)
     const { topics, ...rest } = marks(sql, f.name)
     if (topics) throw configError(`${f.name}: a callback runs at every ${event}; -- liftoff:topic does not apply (use -- liftoff:for to limit where it runs)`)
-    out.push({ event, fileName: f.name, path: file, sql, ...rest })
+    out.push({ event, fileName: f.name, path: file, sql, ...(encoding && { encoding }), ...rest })
   }
   return out.sort((a, b) => (a.fileName < b.fileName ? -1 : a.fileName > b.fileName ? 1 : 0))
 }

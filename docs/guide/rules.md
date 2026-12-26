@@ -66,6 +66,8 @@ dry run; its HTML report (`--report`) has a Rules section.
 | `blocking-index` | warn | PostgreSQL: `CREATE INDEX` without `CONCURRENTLY` on an existing table: nobody can write to the table until the index is built |
 | `constraint-scan` | warn | PostgreSQL: adding a check or foreign key without `NOT VALID` to an existing table: the table is locked while every row is checked. Add it `NOT VALID`, then `VALIDATE CONSTRAINT` in a later script |
 | `offline-index` | off | SQL Server: `CREATE INDEX` without `ONLINE = ON` on an existing table. Off by default, since it needs Enterprise edition or Azure SQL |
+| `client-command` | error | a line for psql, sqlcmd, SQL\*Plus or another client program (`\i`, `:setvar`, `EXEC`): the database refuses it, and so does `migrate`, before it runs anything |
+| `file-encoding` | warn | a file saved with a byte order mark or as UTF-16. LiftOff reads it, other tools may not. Set it to `off` and `migrate` and `info` do not warn either |
 | `undo-script` | off | a versioned script without an undo (`U`) script of the same version |
 
 What is read: the SQL with comments and strings left out, so `-- DROP TABLE x` and

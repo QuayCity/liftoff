@@ -6,7 +6,7 @@
 import { InteractiveBrowserCredential } from '@azure/identity'
 import { Connection, Request, TYPES, type ConnectionConfiguration } from 'tedious'
 import type { Environment } from './config.ts'
-import { DbError, connectError, tooSlowError } from './errors.ts'
+import { DbError, connectError, isTemporary, tooSlowError } from './errors.ts'
 import { acquire, activityRow, ownTables, type Activity, type Conn, type Held, type HistoryRow, type LockOptions, type NewActivity, type NewRow, type ServerInfo } from './db.ts'
 import { splitBatches } from './migration.ts'
 
@@ -156,8 +156,13 @@ export class SqlServerConn implements Conn {
       },
     }
     const connection = new Connection(config)
+    // The driver's error does not have the server's number; the message before it does.
+    let number: number | undefined
+    connection.on('errorMessage', (m) => (number = m.number))
+    // Azure SQL also says "cannot open database" (4060) while one wakes up or fails over; elsewhere the name is wrong.
+    const asleep = () => isTemporary('sqlserver', number) || (number === 4060 && /\.database\.(windows\.net|azure\.com|usgovcloudapi\.net|chinacloudapi\.cn)$/i.test(u.server))
     await new Promise<void>((resolve, reject) => {
-      connection.connect((err) => (err ? reject(fail(describeConnectError(err.message))) : resolve()))
+      connection.connect((err) => (err ? reject(connectError(envName, describeConnectError(err.message), asleep())) : resolve()))
     })
     connection.on('error', () => {}) // a dropped connection surfaces on the next request
     const conn = new SqlServerConn(connection)

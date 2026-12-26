@@ -155,8 +155,10 @@ tool does; and the desktop app asks GitHub whether there is a newer LiftOff (swi
 App settings). The command line never checks for updates. Passwords go to
 your operating system's keychain or come from environment variables, never into `liftoff.toml`.
 
-**Is it ready for production?** It is young (version 0.5). The tests run against real PostgreSQL,
-PgBouncer, SQL Server, MySQL, Oracle and SQLite on every change. Try it on a test environment
+**Is it ready for production?** It is not at version 1.0 yet, so details can still change; [what stays
+the same](docs/guide/versions.md) is written down. The tests run against real PostgreSQL, PgBouncer,
+SQL Server, MySQL, Oracle and SQLite on every change, and on their oldest and newest supported
+versions every week. Try it on a test environment
 first, and [open an issue](../../issues) for anything that surprises you.
 
 ## Get started

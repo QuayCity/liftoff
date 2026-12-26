@@ -57,6 +57,11 @@ Nothing answers at that server and port. Check the server is running, the port (
 PostgreSQL 5432, SQL Server 1433, MySQL 3306, Oracle 1521), and the firewall. A SQL Server named instance (`server\INSTANCE`)
 needs the SQL Server Browser service running, or give the instance's port instead.
 
+**`could not connect …; trying again, for 58 s more`** (a warning)
+The server answered that it is not ready: an Azure SQL database that wakes up, a failover, a server that
+is starting or has no free connection. LiftOff keeps trying for 60 seconds. `--connect-timeout 180`
+tries longer, `--connect-timeout 0` only once. A wrong password or address is never tried again.
+
 **`self-signed certificate` / `unable to verify the first certificate`** (SQL Server)
 The server's certificate is not trusted by this computer. For a real server, install its CA
 certificate. For a server you know, such as a local container, add `trustServerCertificate=true`
@@ -115,6 +120,19 @@ was rolled back, so nothing is recorded: fix the script and run `migrate` again.
 outside a transaction (on PostgreSQL one with `CONCURRENTLY` and the like; on MySQL and Oracle any
 script with DDL), or that has a `COMMIT` of its own, is recorded as failed instead: undo what it did, fix it, then run
 `liftoff -e <env> repair` before `migrate`. See [Transactions](scripts.md#transactions).
+
+**`V0004__index.sql was started and never finished`** (exit 12)
+The run was stopped in the middle of a script that does not run as one transaction, or it is still busy.
+Check that no other run is going on (`liftoff -e <env> activity`). See which statements of the script
+are in the database, undo them or take them out of the script, then run `liftoff -e <env> repair` and
+`migrate`.
+
+**`not run, since … does not understand these lines`** (exit 12)
+The script has lines for a client program. See
+[Commands of psql, sqlcmd and SQL*Plus](scripts.md#commands-of-psql-sqlcmd-and-sqlplus).
+
+**`saved with a byte order mark: V0003__view.sql`** (a warning)
+The file runs, but save it as UTF-8 without signature: see [How files are saved](scripts.md#how-files-are-saved).
 
 **`gave up after waiting 60 s: another run holds the lock on this database`** (exit 16)
 Another `migrate`, `undo` or `repair` is busy on the same database, and `--lock-timeout` limits the

@@ -6,11 +6,11 @@
 import { randomUUID } from 'node:crypto'
 import * as os from 'node:os'
 import type { Config, Environment } from './config.ts'
-import { BaselineDiffersError, configError, DbError, LiftoffError, MigrationError, notBaselinedError, requireError, validateError } from './errors.ts'
+import { BaselineDiffersError, configError, DbError, isTemporary, LiftoffError, MigrationError, notBaselinedError, requireError, validateError } from './errors.ts'
 import { activityTable, dialect, open, type Conn, type EngineName, type Held, type HistoryRow, type LockOptions } from './db.ts'
 import { run as git } from './git.ts'
-import { applyPlaceholders, compareVersions, holds, isFor, misnamedNote, parseExpression, parseVersion, scan, scanCallbacks, versionKey, versionNote, type Callback, type Event, type Kind, type Script, type Version } from './migration.ts'
-import { ownTransaction, starts } from './sql.ts'
+import { applyPlaceholders, compareVersions, encodingNote, holds, isFor, misnamedNote, parseExpression, parseVersion, scan, scanCallbacks, versionKey, versionNote, type Callback, type Event, type Kind, type Script, type Version } from './migration.ts'
+import { clientCommands, ownTransaction, starts } from './sql.ts'
 
 export type State =
   | 'pending'
@@ -42,6 +42,8 @@ export type MigrationInfo = {
   execution_time_ms: number | null
   /** an applied versioned script whose file changed afterwards */
   checksum_mismatch: boolean
+  /** failed, since the run ended in the middle of it (or is still busy with it) */
+  unfinished?: true
   /** the script's `-- liftoff:for` expression */
   for?: string
   /** the script's `-- liftoff:topic` words */
@@ -56,6 +58,13 @@ export type Log = (level: Level, message: string) => void
 export const quiet: Log = () => {}
 
 const ver = (r: HistoryRow) => (r.version === null ? undefined : parseVersion(r.version))
+
+/** The execution time of a history row whose script has started and not ended. */
+const UNFINISHED = -1
+const timing = (r: HistoryRow | undefined): Pick<MigrationInfo, 'installed_on' | 'execution_time_ms' | 'unfinished'> => {
+  const unfinished = !!r && !r.success && r.execution_time === UNFINISHED
+  return { installed_on: r?.installed_on ?? null, execution_time_ms: !r || unfinished ? null : r.execution_time, ...(unfinished && { unfinished }) }
+}
 
 /** Where a script's `-- liftoff:for` is evaluated: an environment's name and role. */
 export type Target = { name: string; role: string }
@@ -92,8 +101,7 @@ export function compute(scripts: Script[], allRows: HistoryRow[], env?: Target):
     description: r.description,
     script: r.script,
     state,
-    installed_on: r.installed_on,
-    execution_time_ms: r.execution_time,
+    ...timing(r),
     checksum_mismatch: false,
   })
 
@@ -115,8 +123,7 @@ export function compute(scripts: Script[], allRows: HistoryRow[], env?: Target):
         description: s.description,
         script: s.fileName,
         state,
-        installed_on: row?.installed_on ?? null,
-        execution_time_ms: row?.execution_time ?? null,
+        ...timing(row),
         checksum_mismatch: !!row && row.success && row.type !== 'SKIPPED' && row.checksum !== s.checksum,
         ...marksOf(s),
       },
@@ -151,8 +158,7 @@ export function compute(scripts: Script[], allRows: HistoryRow[], env?: Target):
       description: s.description,
       script: s.fileName,
       state,
-      installed_on: row?.installed_on ?? null,
-      execution_time_ms: row?.execution_time ?? null,
+      ...timing(row),
       checksum_mismatch: false,
       ...marksOf(s),
     })
@@ -184,10 +190,14 @@ async function withEnv<T>(cfg: Config, envName: string | undefined, log: Log, wo
   }
 }
 
+/** A warning about files not saved as plain UTF-8, unless the rule for it is off. */
+export function encodingNoteFor(cfg: Config, scripts: Script[], callbacks: Callback[] = scanCallbacks(cfg.migrationsDir())): string | undefined {
+  return cfg.rules.settings['file-encoding']?.severity === 'off' ? undefined : encodingNote([...scripts, ...callbacks])
+}
+
 export async function info(cfg: Config, envName: string | undefined, log: Log = quiet): Promise<MigrationInfo[]> {
   const scripts = scan(cfg.migrationsDir())
-  const misnamed = misnamedNote(cfg.migrationsDir())
-  if (misnamed) log('warn', misnamed)
+  for (const n of [misnamedNote(cfg.migrationsDir()), encodingNoteFor(cfg, scripts)]) if (n) log('warn', n)
   return withEnv(cfg, envName, log, async (c, name, env) => compute(scripts, await c.readHistory(cfg.historySchema(), cfg.project.history_table), targetOf(cfg, name, env)))
 }
 
@@ -360,8 +370,7 @@ export async function migrate(cfg: Config, envName: string | undefined, opts: Mi
   const note = versionNote(scripts)
   if (note) log('warn', note)
   // A check rebuilds the scratch database several times: said for the real environment only.
-  const misnamed = cfg.pick(envName)[1].role === 'scratch' ? undefined : misnamedNote(cfg.migrationsDir())
-  if (misnamed) log('warn', misnamed)
+  if (cfg.pick(envName)[1].role !== 'scratch') for (const n of [misnamedNote(cfg.migrationsDir()), encodingNoteFor(cfg, scripts, callbacks)]) if (n) log('warn', n)
   // Placeholder values are checked before anything runs (an unset variable fails here).
   if (cfg.usesPlaceholders()) cfg.placeholders(cfg.pick(envName)[0])
   return withEnv(cfg, envName, log, async (c, name, env) => {
@@ -376,6 +385,7 @@ export async function migrate(cfg: Config, envName: string | undefined, opts: Mi
       result.execution_time_ms = Date.now() - started
       return result
     }
+    refuseClientCommands(c.engine, callbacks)
     const held = await c.lock(schema, table, lockOptions(cfg, name, env, log))
     const result: MigrateResult = { environment: name, applied: [], execution_time_ms: 0, dry_run_sql: null }
     const a = { ...audit('migrate', optionsText(opts)), scripts: () => result.applied.map((x) => x.script) }
@@ -653,6 +663,7 @@ async function migrateLocked(
   // A database without any history starts from the latest B script, when there is one. One that
   // already has objects is checked against it instead (missing objects created, differences listed).
   const b = restart ?? (rows.length === 0 && useBaseline ? baselineScript(scripts, target) : undefined)
+  if (b) refuseClientCommands(c.engine, [b])
   if (b && (restart || (!opts.allowNonEmpty && (await c.userObjects(cfg.project.schemas, table)) > 0))) {
     const t = Date.now()
     result.baseline_check = await smartBaseline(cfg, c, name, b, restart ? 'RESTART' : 'SQL_BASELINE', opts, log)
@@ -682,6 +693,7 @@ async function migrateLocked(
     }
   }
   if (!todo.length && !result.applied.length) log('info', `${name} is up to date`)
+  refuseClientCommands(c.engine, todo.map((i) => scripts.find((s) => s.fileName === i.script)!))
   let ddlNoted = false
   for (const i of todo) {
     const s = scripts.find((s) => s.fileName === i.script)!
@@ -712,16 +724,20 @@ async function migrateLocked(
       ddlNoted = true
     } else if (!transactional) log('warn', `${s.fileName} runs outside a transaction; if it fails part-way it cannot be rolled back`)
     await run('before-each-script')
+    const sql = sqlFor(cfg, name, s)
+    // Part of it may stay when it fails, or when this process is killed: it is in the history as
+    // failed before it starts, so `repair` is required, and gets its real result at the end.
+    const rank = !transactional || own ? await startRow(c, s, schema, table) : undefined
     log('info', `Running ${s.fileName}`)
     const t = Date.now()
     try {
-      await runScript(c, cfg, s, sqlFor(cfg, name, s), mode, 'SQL')
+      await runScript(c, cfg, s, sql, mode, 'SQL', rank)
     } catch (e) {
-      // Partial changes may remain: record the failure so `repair` is required. The script's own
-      // error is what the caller sees, also when this cannot be written (a dropped connection).
-      if (!transactional || own) await record(c, s, Date.now() - t, false, schema, table, 'SQL').catch((x) => log('warn', `the failure of ${s.fileName} could not be recorded: ${failure(x)}`))
+      // The script's own error is what the caller sees, also when this cannot be written (a dropped connection).
+      if (rank !== undefined) await endRow(c, rank, Date.now() - t, false, schema, table).catch(() => {})
       log('warn', `${s.fileName} failed${own ? '; what it committed itself stays' : transactional ? '; rolled back' : ''}`)
-      throw new MigrationError(s.fileName, failure(e))
+      const passing = rank === undefined && e instanceof DbError && isTemporary(dialect[c.engine].id, e.dbCode)
+      throw new MigrationError(s.fileName, `${failure(e)}${passing ? '. The server says this is temporary, and the script was rolled back: run migrate again' : ''}`)
     }
     const ms = Date.now() - t
     log('info', `Applied ${s.fileName} in ${ms} ms`)
@@ -762,7 +778,7 @@ async function execute(c: Conn, sql: string, mode: Mode, limit: number | undefin
   }
 }
 
-async function runScript(c: Conn, cfg: Config, s: Script, sql: string, mode: Mode, type: string): Promise<void> {
+async function runScript(c: Conn, cfg: Config, s: Script, sql: string, mode: Mode, type: string, rank?: number): Promise<void> {
   const [schema, table] = [cfg.historySchema(), cfg.project.history_table]
   const t = Date.now()
   // One transaction for the script and its history row: both land or neither does.
@@ -770,7 +786,7 @@ async function runScript(c: Conn, cfg: Config, s: Script, sql: string, mode: Mod
     c,
     mode,
     () => execute(c, sql, mode, s.timeout ?? cfg.statementTimeout),
-    () => record(c, s, Date.now() - t, true, schema, table, type),
+    () => (rank === undefined ? record(c, s, Date.now() - t, true, schema, table, type) : endRow(c, rank, Date.now() - t, true, schema, table)),
   )
 }
 
@@ -809,6 +825,25 @@ function record(c: Conn, s: Script, ms: number, success: boolean, schema: string
   return c.insertHistory(schema, table, { version: s.version?.text ?? null, description: s.description, type, script: s.fileName, checksum: s.checksum, executionTime: ms, success })
 }
 
+const historyName = (c: Conn, schema: string, table: string) => [schema, table].filter(Boolean).map(dialect[c.engine].quote).join('.')
+
+/** Writes a script's row as failed and unfinished; returns its rank. Nobody else writes rows while this run holds the lock. */
+async function startRow(c: Conn, s: Script, schema: string, table: string): Promise<number> {
+  await record(c, s, UNFINISHED, false, schema, table, 'SQL')
+  return Number((await c.query(`SELECT MAX(installed_rank) FROM ${historyName(c, schema, table)}`))[0][0])
+}
+
+async function endRow(c: Conn, rank: number, ms: number, success: boolean, schema: string, table: string): Promise<void> {
+  const d = dialect[c.engine]
+  await c.batch(`UPDATE ${historyName(c, schema, table)} SET execution_time = ${ms}${success ? `, success = ${d.true}` : ''} WHERE installed_rank = ${rank}`)
+}
+
+/** Stops before any of these files runs when one has lines meant for a client program (psql, sqlcmd, SQL*Plus). */
+function refuseClientCommands(engine: EngineName, files: Pick<Script, 'fileName' | 'sql'>[]): void {
+  const lines = files.flatMap((f) => clientCommands(f.sql, dialect[engine].id).map((x) => `${f.fileName}:${x.line}: ${x.command} is a command of ${x.tool}, not SQL; ${x.hint}`))
+  if (lines.length) throw validateError(`not run, since ${engine} does not understand these lines:\n${lines.join('\n')}`)
+}
+
 /** Runs the U script of the latest applied version and records it; that version is pending again. */
 export async function undo(cfg: Config, envName: string | undefined, log: Log = quiet): Promise<Applied> {
   return withSession(cfg, envName, log, 'undo', async (s) => {
@@ -822,6 +857,7 @@ export async function undo(cfg: Config, envName: string | undefined, log: Log = 
     const v = parseVersion(latest.version!)
     const u = s.scripts.find((x) => x.kind === 'undo' && compareVersions(x.version, v) === 0)
     if (!u) throw validateError(`${latest.script} has no undo script (U${latest.version}__….sql)`)
+    refuseClientCommands(s.c.engine, [u])
     const mode = modeOf(s.c.engine, u.sql)
     await s.callbacks('before-undo')
     log('info', `Undoing ${latest.script} with ${u.fileName}`)
@@ -843,7 +879,8 @@ export async function undo(cfg: Config, envName: string | undefined, log: Log = 
 export function validate(infos: MigrationInfo[], opts: MigrateOptions): void {
   const problems: string[] = []
   for (const i of infos) {
-    if (i.state === 'failed') problems.push(`${i.script} failed on a previous run; fix it and run \`liftoff repair\``)
+    if (i.unfinished) problems.push(`${i.script} was started and never finished: the run was stopped in the middle of it, or is still busy. See what it did to the database, then run \`liftoff repair\``)
+    else if (i.state === 'failed') problems.push(`${i.script} failed on a previous run; fix it and run \`liftoff repair\``)
     if (i.state === 'missing' && i.kind === 'versioned') problems.push(`${i.script} was applied but the file is missing`)
     if (i.state === 'ignored' && !opts.outOfOrder) problems.push(`${i.script} is older than the latest applied version; use --out-of-order to run it`)
     if (i.checksum_mismatch) problems.push(`${i.script} changed after it was applied (checksum mismatch)`)
@@ -909,7 +946,13 @@ export type RepairReport = {
 export async function repair(cfg: Config, envName: string | undefined, log: Log = quiet): Promise<RepairReport> {
   return withSession(cfg, envName, log, 'repair', async (s) => {
     const report: RepairReport = { removed_failed: await s.c.deleteFailed(s.schema, s.table), realigned: [], forgotten: [] }
-    const rows = await s.c.readHistory(s.schema, s.table)
+    let rows = await s.c.readHistory(s.schema, s.table)
+    if (report.removed_failed.length && !rows.length) {
+      // What the first script left behind is ours: without any row, migrate would ask for a baseline.
+      const first = s.rows.find((r) => !r.success)!
+      await s.c.insertHistory(s.schema, s.table, { version: first.version, description: first.description, type: 'DELETE', script: first.script, checksum: null, executionTime: 0, success: true })
+      rows = await s.c.readHistory(s.schema, s.table)
+    }
     for (const i of compute(s.scripts, rows)) {
       if (i.checksum_mismatch) {
         const file = s.scripts.find((x) => x.fileName === i.script)!

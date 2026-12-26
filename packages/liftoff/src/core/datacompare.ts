@@ -513,11 +513,11 @@ function myText(c: DataColumn, alias = 't'): string {
 }
 /** The row as one text: each value as `<length>:<text>`, NULL as `-` (unambiguous, and NULL differs from ''). */
 const myRowText = (cols: DataColumn[], alias = 't') => `CONCAT(${cols.map((c) => `IFNULL(CONCAT(CHAR_LENGTH(${myText(c, alias)}), ':', ${myText(c, alias)}), '-')`).join(', ')}, '')`
-/** 60 bits of the md5 of the row text. */
-const myRowHash = (t: DataTable, alias = 't') => `CAST(CONV(SUBSTRING(MD5(${myRowText(t.columns, alias)}), 1, 15), 16, 10) AS UNSIGNED)`
-/** The bucket source: a single integer key as it is, else 32 bits of the md5 of the key (no key: the row hash). */
+/** 60 bits of a hash of the row text (MySQL 9 no longer has MD5()). */
+const myRowHash = (t: DataTable, alias = 't') => `CAST(CONV(SUBSTRING(SHA2(${myRowText(t.columns, alias)}, 256), 1, 15), 16, 10) AS UNSIGNED)`
+/** The bucket source: a single integer key as it is, else 32 bits of the hash of the key (no key: the row hash). */
 const myKeyHash = (t: DataTable) =>
-  !t.key.length ? myRowHash(t) : t.key.length === 1 && /^(tiny|small|medium|big)?int\b/i.test(t.columns.find((c) => c.name === t.key[0])?.type ?? '') ? `t.${myQuote(t.key[0])}` : `CAST(CONV(SUBSTRING(MD5(${myRowText(t.key.map((k) => t.columns.find((c) => c.name === k)!))}), 1, 8), 16, 10) AS UNSIGNED)`
+  !t.key.length ? myRowHash(t) : t.key.length === 1 && /^(tiny|small|medium|big)?int\b/i.test(t.columns.find((c) => c.name === t.key[0])?.type ?? '') ? `t.${myQuote(t.key[0])}` : `CAST(CONV(SUBSTRING(SHA2(${myRowText(t.key.map((k) => t.columns.find((c) => c.name === k)!))}, 256), 1, 8), 16, 10) AS UNSIGNED)`
 
 /** Oracle: values as text, by type. LOBs, LONG, XML and object columns are not compared (see oraTables). */
 const ORA_NUMBER = /^(NUMBER|FLOAT|INTEGER)/
@@ -976,6 +976,8 @@ function databaseOf(cfg: Config, side: Side): [string, Environment] {
 }
 
 const DIFF_FORMAT = 'liftoff-data-diff'
+/** 2: rows without a key are found by another hash on MySQL */
+const DIFF_VERSION = 2
 type DiffFile = { format: string; version: number; result: DataComparison; diffs: TableDiff[] }
 
 /** A data comparison that stays open:its differences can be read page by page and turned into SQL. */
@@ -1037,7 +1039,7 @@ export class DataSession {
    * comparing again (`resume`). Only side labels go in, never a URL or a password.
    */
   save(file: string): void {
-    const doc: DiffFile = { format: DIFF_FORMAT, version: 1, result: this.result, diffs: [...this.diffs.values()] }
+    const doc: DiffFile = { format: DIFF_FORMAT, version: DIFF_VERSION, result: this.result, diffs: [...this.diffs.values()] }
     fs.mkdirSync(path.dirname(file), { recursive: true })
     fs.writeFileSync(file, JSON.stringify(doc))
   }
@@ -1051,6 +1053,7 @@ export class DataSession {
       throw configError(`cannot read the saved data comparison ${file}: ${e instanceof Error ? e.message : String(e)}`)
     }
     if (doc.format !== DIFF_FORMAT) throw configError(`${file} is not a saved data comparison`)
+    if (doc.version !== DIFF_VERSION) throw configError(`${file} was saved by another version of LiftOff; compare again`)
     if (doc.result.source !== sideLabel(source) || doc.result.target !== sideLabel(target)) {
       throw configError(`${file} compares ${doc.result.source} with ${doc.result.target}, not ${sideLabel(source)} with ${sideLabel(target)}`)
     }

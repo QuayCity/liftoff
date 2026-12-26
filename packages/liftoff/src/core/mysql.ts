@@ -7,7 +7,7 @@
 
 import mysql from 'mysql2/promise'
 import type { Environment } from './config.ts'
-import { DbError, connectError, tooSlowError } from './errors.ts'
+import { DbError, connectError, isTemporary, messageOf, tooSlowError } from './errors.ts'
 import { acquire, activityRow, ownTables, plainNotice, sleep, type Activity, type Conn, type Held, type HistoryRow, type LockOptions, type NewActivity, type NewRow, type ServerInfo } from './db.ts'
 
 /** `` `name` ``, with `` ` `` doubled. */
@@ -175,7 +175,7 @@ export class MySqlConn implements Conn {
       else if (t.sslmode === 'require' || t.sslmode === 'required') c = await connect({ rejectUnauthorized: false })
       else c = await connect({ rejectUnauthorized: false }).catch((e: Error) => (/does not support secure connection/i.test(e.message) ? plain() : Promise.reject(e)))
     } catch (e) {
-      throw fail(e instanceof Error ? e.message : String(e))
+      throw connectError(envName, messageOf(e), isTemporary('mysql', (e as { errno?: number }).errno))
     }
     c.on('error', () => {}) // a dropped connection surfaces on the next query
     const conn = new MySqlConn(c, t.database, () => MySqlConn.open(envName, env), notice)

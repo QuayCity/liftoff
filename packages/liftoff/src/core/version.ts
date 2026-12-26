@@ -1,5 +1,5 @@
 /** This LiftOff's version; the release workflow checks it against the tag and the package.json files. */
-export const VERSION = '0.8.0'
+export const VERSION = '0.8.1'
 
 const release = `https://github.com/QuayCity/liftoff/releases/download/v${VERSION}`
 

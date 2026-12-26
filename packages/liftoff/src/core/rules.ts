@@ -14,7 +14,7 @@ import { engineById } from './db.ts'
 import { configError, LiftoffError } from './errors.ts'
 import { filesAt, run as gitRun } from './git.ts'
 import { scan, type Script } from './migration.ts'
-import { mask, ownTransaction, tokenize, type Token } from './sql.ts'
+import { clientCommands, mask, ownTransaction, tokenize, type Token } from './sql.ts'
 
 export type Severity = 'off' | 'info' | 'warn' | 'error'
 export const SEVERITIES: Severity[] = ['off', 'info', 'warn', 'error']
@@ -68,6 +68,8 @@ export const RULES: Record<string, Rule> = {
   'sensitive-columns': { severity: 'info', help: 'A column name that suggests personal or financial data (ssn, iban, card number, date of birth, …)' },
   'table-names': { severity: 'off', needsPattern: true, help: 'New table names must match a pattern (set pattern = "regex")' },
   'column-names': { severity: 'off', needsPattern: true, help: 'New column names must match a pattern (set pattern = "regex")' },
+  'client-command': { severity: 'error', help: 'A line for psql, sqlcmd, SQL*Plus or another client (\\i, :setvar, EXEC, …): the database refuses it' },
+  'file-encoding': { severity: 'warn', help: 'A file saved with a byte order mark or as UTF-16 (as SQL Server Management Studio can do): other tools may not read it' },
   'undo-script': { severity: 'off', help: 'A versioned script needs a matching undo (U) script' },
 }
 
@@ -444,12 +446,14 @@ export function allowsIn(sql: string, file: string, known: Set<string>): Map<str
 }
 
 /** Checks one script's SQL; findings sorted by line. */
-export function lintScript(script: Pick<Script, 'fileName' | 'sql' | 'kind' | 'version'>, engine: Engine, config: RulesConfig, all: Pick<Script, 'kind' | 'version'>[] = []): Finding[] {
+export function lintScript(script: Pick<Script, 'fileName' | 'sql' | 'kind' | 'version' | 'encoding'>, engine: Engine, config: RulesConfig, all: Pick<Script, 'kind' | 'version'>[] = []): Finding[] {
   const settings = effective(config)
   const hits = check(statements(tokenize(script.sql, engine)), engine, settings)
   if (script.kind === 'versioned' && !all.some((s) => s.kind === 'undo' && s.version?.text !== undefined && sameText(s.version.text, script.version?.text))) {
     hits.push({ rule: 'undo-script', line: 1, message: 'has no undo (U) script' })
   }
+  if (script.encoding) hits.push({ rule: 'file-encoding', line: 1, message: `saved as ${script.encoding}: save it as UTF-8 without signature (its checksum stays the same)` })
+  for (const x of clientCommands(script.sql, engine)) hits.push({ rule: 'client-command', line: x.line, message: `${x.command} is a command of ${x.tool}: ${x.hint}` })
   // A script that runs outside a transaction may manage its own.
   if (!engineById(engine).needsNoTransaction(script.sql)) {
     for (const w of ownTransaction(script.sql, engine)) hits.push({ rule: 'own-transaction', line: w.line, message: `${w.word}: LiftOff already runs the script in a transaction; without it, a failure rolls everything back` })

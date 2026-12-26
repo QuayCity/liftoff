@@ -6,9 +6,10 @@
 import pg from 'pg'
 import * as tls from 'node:tls'
 import type { Environment } from '../core/config.ts'
-import { DbError, connectError, lockLostError } from './errors.ts'
+import { DbError, connectError, isTemporary, lockLostError, messageOf } from './errors.ts'
 import { acquire, activityRow, holderName, holderText, keepRenewing, ownTables, plainNotice, quoteIdent, type Activity, type Conn, type Held, type HistoryRow, type LockOptions, type NewActivity, type NewRow, type ServerInfo } from './db.ts'
 import { splitStatements } from './migration.ts'
+import { copyBlocks } from './sql.ts'
 
 export { quoteIdent }
 
@@ -67,18 +68,24 @@ export function describePgError(e: unknown): string {
     const d = e as Error & { severity?: string; hint?: string }
     return `${d.severity}: ${d.message}${d.hint ? ` (hint: ${d.hint})` : ''}`
   }
-  // `localhost` is tried on IPv6 and IPv4; when both fail Node reports an AggregateError whose own
-  // message is empty.
-  if (e instanceof AggregateError && !e.message) {
-    return [...new Set(e.errors.map((x) => (x instanceof Error ? x.message : String(x))))].join('; ')
-  }
-  return e instanceof Error ? e.message : String(e)
+  return messageOf(e)
 }
 
 /** pg errors become DbError with the server's wording and SQLSTATE. */
 function wrap(e: unknown): never {
   if (e instanceof Error && 'severity' in e) throw new DbError(describePgError(e), (e as { code?: string }).code)
   throw e
+}
+
+type CopyWire = { sendCopyFromChunk(chunk: Buffer): void; endCopyFrom(): void }
+
+/** A query that answers the server's question for the rows of a COPY; the driver's own refuses it. */
+class CopyIn extends pg.Query {
+  rows_ = ''
+  handleCopyInResponse(wire: CopyWire): void {
+    if (this.rows_) wire.sendCopyFromChunk(Buffer.from(this.rows_))
+    wire.endCopyFrom()
+  }
 }
 
 export class PgConn implements Conn {
@@ -137,7 +144,7 @@ export class PgConn implements Conn {
         const variable = `LIFTOFF_ENV_${envName.toUpperCase().replaceAll('-', '_')}_PASSWORD`
         throw connectError(envName, `no password for '${envName}': save one in the desktop app, put it in liftoff.user.toml, or set ${variable}`)
       }
-      throw connectError(envName, describePgError(e))
+      throw connectError(envName, describePgError(e), isTemporary('postgresql', (e as { code?: string }).code))
     }
   }
 
@@ -170,9 +177,29 @@ export class PgConn implements Conn {
   }
 
   async script(sql: string, transactional: boolean): Promise<void> {
-    if (transactional) return this.batch(sql)
-    // Outside a transaction each statement is its own implicit one.
-    for (const stmt of splitStatements(sql)) await this.batch(stmt)
+    let at = 0
+    const upTo = async (end: number) => {
+      // pg_dump writes \restrict and \unrestrict for psql; they are not SQL.
+      const part = sql.slice(at, end).replace(/^[ \t]*\\(un)?restrict\b.*$/gm, '')
+      if (transactional) await this.batch(part)
+      // Outside a transaction each statement is its own implicit one.
+      else for (const stmt of splitStatements(part)) await this.batch(stmt)
+    }
+    for (const b of copyBlocks(sql)) {
+      await upTo(b.from)
+      await this.copyIn(sql.slice(b.from, b.semi), sql.slice(b.data, b.dataEnd))
+      at = b.end
+    }
+    if (at === 0 || sql.slice(at).trim()) await upTo(sql.length)
+  }
+
+  /** `COPY … FROM stdin` with its rows, as psql sends them. */
+  private async copyIn(statement: string, rows: string): Promise<void> {
+    await new Promise<void>((resolve, reject) => {
+      const q = new CopyIn(statement, undefined, (e) => (e ? reject(e) : resolve()))
+      q.rows_ = rows
+      this.client.query(q)
+    }).catch(wrap)
   }
 
   async limit(seconds: number | undefined): Promise<void> {

@@ -36,6 +36,7 @@ that fits your situation.
 | [The desktop app](guide/desktop-app.md) | every screen, including the Overview of every environment and project |
 | [The VS Code extension](guide/vscode.md) | the LiftOff panel (the desktop app in an editor tab), views, commands and settings |
 | [Command reference](guide/cli-reference.md) | every command and option |
+| [Versions and compatibility](guide/versions.md) | the database versions LiftOff supports, what stays the same between versions, updating |
 | [Troubleshooting](guide/troubleshooting.md) | exit codes, common errors and what to do |
 
 ## Showing LiftOff to others

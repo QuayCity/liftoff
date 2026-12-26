@@ -7,7 +7,8 @@
 
 import oracledb from 'oracledb'
 import type { Environment } from './config.ts'
-import { DbError, connectError } from './errors.ts'
+import { DbError, connectError, isTemporary } from './errors.ts'
+import { sqlplusNoise } from './sql.ts'
 import { acquire, activityRow, ownTables, type Activity, type Conn, type Held, type HistoryRow, type LockOptions, type NewActivity, type NewRow, type ServerInfo } from './db.ts'
 
 // Long texts (view and routine sources, DBMS_METADATA) come back as strings.
@@ -91,6 +92,12 @@ export function splitScript(sql: string): string[] {
       if (slash) {
         push()
         i += slash[0].length - 1
+        continue
+      }
+      const noise = plsql === undefined ? sqlplusNoise(sql.slice(i)) : 0
+      if (noise) {
+        i += noise - 1
+        lineStart = false
         continue
       }
     }
@@ -190,7 +197,8 @@ export class OracleConn implements Conn {
     try {
       c = await oracledb.getConnection({ connectString: t.connectString, user: env.user ?? t.user, password: env.password ?? t.password, connectTimeout: 10 })
     } catch (e) {
-      throw fail((e as Error).message.split('\n')[0])
+      const message = (e as Error).message.split('\n')[0]
+      throw connectError(envName, message, isTemporary('oracle', (e as OraError).errorNum || /ORA-0*(\d+)/.exec((e as Error).message)?.[1]))
     }
     // Numbers as LiftOff writes them in scripts, whatever the database's language settings.
     await c.execute("ALTER SESSION SET NLS_NUMERIC_CHARACTERS = '.,'")
