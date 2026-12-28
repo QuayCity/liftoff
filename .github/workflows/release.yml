@@ -31,12 +31,11 @@ jobs:
       - name: Compare
         run: |
           tag="${GITHUB_REF_NAME#v}"
-          cli=$(sed -n "s/^export const VERSION = '\(.*\)'$/\1/p" packages/liftoff/src/core/version.ts)
           core=$(node -p "require('./packages/liftoff/package.json').version")
           ext=$(node -p "require('./apps/vscode/package.json').version")
           app=$(node -p "require('./apps/desktop/package.json').version")
-          echo "tag $tag, CLI $cli, packages/liftoff $core, apps/vscode $ext, apps/desktop $app"
-          [ "$tag" = "$cli" ] && [ "$tag" = "$core" ] && [ "$tag" = "$ext" ] && [ "$tag" = "$app" ] || { echo "::error::set the version to $tag in src/core/version.ts and the three package.json files"; exit 1; }
+          echo "tag $tag, packages/liftoff $core, apps/vscode $ext, apps/desktop $app"
+          [ "$tag" = "$core" ] && [ "$tag" = "$ext" ] && [ "$tag" = "$app" ] || { echo "::error::set the version: node packages/liftoff/scripts/set-version.mjs $tag"; exit 1; }
           awk -v v="$tag" '/^## /{p = ($2 == v); next} p' CHANGELOG.md | grep -q '[^[:space:]]' || { echo "::error::write the release notes: a '## $tag' section in CHANGELOG.md"; exit 1; }
 
   build:
