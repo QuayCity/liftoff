@@ -31,11 +31,15 @@ function environments(m: Input, plan: mv.OldProject): mv.Connection[] {
     const old = plan.connections.find((c) => c.name === e.old)
     const url = anchored(m.to || m.from, e.url.trim())
     // The old password goes to the server it was for, and to no other.
-    const samePlace = old !== undefined && host(old.url) === host(url)
+    const samePlace = old !== undefined && serverName(old.url) === serverName(url)
     return { name: e.name, url, role: e.role, user: e.user || (samePlace ? old.user : undefined), password: e.password || (samePlace ? old.password : undefined), ...(old && e.role === old.role && { allow_clean: old.allow_clean }), ...(old?.placeholders && { placeholders: old.placeholders }) }
   })
 }
-const host = (url: string) => (/^sqlite:/i.test(url) ? 'sqlite' : serverOf(url).replace(/;(databasename|database)=[^;]*/g, '').replace(/^([^/;]+)\/.*$/, '$1'))
+/** The server of a URL without its database. A form `serverOf` cannot take apart stays whole: it is only equal to itself. */
+export function serverName(url: string): string {
+  const s = serverOf(url)
+  return /^[^/;\s]+:\d+\//.test(s) ? s.replace(/\/[^?]*/, '/') : s.replace(/;(databasename|database)=[^;]*/g, '')
+}
 
 /** The move as the core takes it. DbUp numbers its scripts by the database where the most ran. */
 async function full(m: Input): Promise<mv.Move> {

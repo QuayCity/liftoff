@@ -4,6 +4,14 @@ A Flyway project carries over: its settings are converted once, the scripts keep
 checksums, and the databases keep what they ran. Flyway's files and history table are left as
 they are, so you can go back. For a walk-through, see [tutorial 7](../tutorials/07-from-flyway.md).
 
+There are two ways:
+
+- **In a new folder**, with the wizard in the desktop app (**Move to LiftOff…**) or VS Code (**LiftOff: Move
+  from Another Tool**), or with `liftoff import`. It shows everything first, copies the scripts,
+  and checks them against your databases. See [Moving from another tool](moving.md#the-wizard).
+- **In the same folder**, next to Flyway's files, on the command line. The scripts are not copied, so
+  Flyway and LiftOff can both read them during the move. That is what this page is about.
+
 ## 1. Convert the settings
 
 In the folder with `flyway.toml` (or `flyway.conf`):
@@ -44,8 +52,6 @@ Review `liftoff.toml`, then commit it. `flyway.toml` and the scripts are not tou
 Each database has Flyway's history in `flyway_schema_history`. LiftOff keeps its own in
 `liftoff_schema_history`, so it needs to know where each database is.
 
-### PostgreSQL: copy the history
-
 ```sh
 liftoff -e production import-flyway-history
 ```
@@ -54,10 +60,7 @@ copies Flyway's rows once. It refuses if an applied script's file changed since 
 checksum no longer matches); `--accept-edited` imports anyway and stores the current files'
 checksums. `--table` names another Flyway history table. Run it once per environment.
 
-### SQL Server, MySQL, Oracle and SQLite: mark each database
-
-Copying the history is PostgreSQL only for now. On SQL Server, MySQL, Oracle and SQLite, tell LiftOff the version each
-database is at:
+If you do not want the old rows, tell LiftOff the version each database is at instead:
 
 ```sh
 liftoff -e production baseline --version 3 --description "from Flyway"

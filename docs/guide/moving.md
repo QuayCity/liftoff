@@ -1,21 +1,90 @@
 # Moving from another tool
 
-How to go to LiftOff from [Liquibase](#liquibase), [Atlas](#atlas), [DbUp](#dbup),
+LiftOff can take over the project of another migration tool, step by step: with a wizard in the desktop
+app and VS Code, or on the command line. You see what will happen first, and the old project
+is only read.
+
+This page also has, per tool, what carries over and how to do it by hand: [Liquibase](#liquibase), [Atlas](#atlas), [DbUp](#dbup),
 [golang-migrate](#golang-migrate), [dbmate](#dbmate), [EF Core](#ef-core), [Alembic](#alembic),
-[SQL database projects (SSDT)](#sql-database-projects-ssdt), [pgroll](#pgroll) or
-[Bytebase](#bytebase). For Flyway, LiftOff converts the project for you: see
-[Moving from Flyway](flyway.md).
+[SQL database projects (SSDT)](#sql-database-projects-ssdt), [pgroll](#pgroll) and
+[Bytebase](#bytebase). [Flyway](flyway.md) has its own page.
 
 Your data and your tables stay as they are. The old tool's own tables stay too, so you can go back.
+
+## The wizard
+
+In the desktop app: **Move to LiftOff…** on the start page. In VS Code: **LiftOff: Move from Another
+Tool** in the command palette.
+
+![The wizard's preview: the seven steps, what does not carry over, the list of scripts, and an old script next to the new one.](../images/move-preview.png)
+
+1. **Old project.** Choose its folder. LiftOff recognises the tool from the files.
+2. **New folder.** Choose where the LiftOff project goes. This is never the old folder by itself: when the
+   folder you choose already has files or another project in it, LiftOff says what it found. Choose
+   another one, or tick that you want it there anyway. Nothing that is there is replaced.
+3. **What to keep.** Keep the scripts, or take a new start. See [Two ways](#two-ways).
+4. **Databases.** The ones from the old settings are filled in. You also need a scratch database, which
+   LiftOff can create. Everything in it gets erased.
+5. **Preview.** Every script, the old one next to the new one, and what does not carry over, with the reason.
+6. **Check.** LiftOff builds the scripts on the scratch database and compares the result with
+   each of your databases. Those are only read.
+7. **Make it.** Now the project is written. After that you record, one database at a time, what the old
+   tool ran there, so that nothing runs twice. Production is asked for by itself.
+
+You can stop at any time and come back: LiftOff keeps your answers on this computer, without the
+passwords. Databases you have not recorded yet are listed in **Environments** until you finish.
+
+## On the command line
+
+```sh
+liftoff import --from ../shop --to ../shop-database --preview   # show it, and write nothing
+liftoff import --from ../shop --to ../shop-database             # write the new project
+```
+
+Then, in the new folder, add a [scratch database](configuration.md) and record each database:
+
+```sh
+liftoff -e test import-history --preview     # check, and record nothing
+liftoff -e test import-history
+liftoff -e prod import-history
+```
+
+`import-history` builds the scripts that ran there on the scratch database, and compares. When the
+database is different, it lists the differences and records nothing. `--accept-differences` records it
+anyway; the differences then show up as drift.
+
+| option of `import` | what |
+| --- | --- |
+| `--tool dbup` | which tool, when the files do not tell |
+| `--new-start` | leave the scripts behind; then use `liftoff adopt` |
+| `--engine sqlserver` | when no connection in the old settings tells |
+| `--table versions` | the old tool's own table, when it has another name than usual |
+| `--changelog db/main.sql` | Liquibase: which changelog, when there are more |
+| `--contexts test=test,demo` | Liquibase: the contexts used on an environment (repeatable) |
+| `--variable owner=app` | DbUp: the value of a `$owner$` variable (repeatable) |
+| `--use-folder` | go on when something else already uses the new folder |
+
+## What LiftOff can keep
+
+| tool | the scripts |
+| --- | --- |
+| Flyway, Atlas, golang-migrate, dbmate | kept, with their versions |
+| DbUp | kept, numbered in the order in which they ran |
+| Liquibase, changelogs in SQL | kept: a script per changeset |
+| Liquibase in XML, YAML or JSON; EF Core; Alembic | a new start, or [by hand](#by-hand) |
+| SSDT, pgroll, Bytebase, another tool | a new start |
+
+The date of each script comes along too. Some tools save it without a time zone; LiftOff then reads it as
+the time of your computer, so it can be some hours off.
 
 ## Two ways
 
 | | A new start | Keep the scripts |
 | --- | --- | --- |
 | what you get | one script, `B0001`, with everything the database has now; new work starts at `V0002` | the old scripts, renamed to LiftOff's names |
-| how | `liftoff adopt` | rename the files, then `liftoff baseline` on each database |
+| how | the wizard, or `liftoff adopt` | the wizard, or `liftoff import` and `import-history` |
 | good for | every tool, and long histories | tools whose migrations are SQL files |
-| checked by LiftOff | yes: `B0001` is built on the scratch database and compared with the real one | with `check --drift`, which you run yourself |
+| checked by LiftOff | yes: `B0001` is built on the scratch database and compared with the real one | yes: the scripts that ran are built there, and compared the same way |
 
 When in doubt, take the new start. The old scripts are still in git.
 
@@ -24,26 +93,28 @@ When in doubt, take the new start. The old scripts are still in git.
 1. Bring every environment up to date with the old tool, and finish what is half done.
 2. Stop the old tool: its step in the pipeline, and the code in your application that runs migrations
    when it starts. Two tools must not change the same database.
-3. Make the LiftOff project in a new folder, with a scratch database (see
-   [Project files and connections](configuration.md)):
+3. Try it on a restored copy of production first.
 
-   ```sh
-   liftoff init --name shop --engine postgresql
-   ```
+## By hand
 
-4. Leave the old tool's table out of comparisons, in `liftoff.toml`. Its name is in the section about
-   your tool:
+The rest of this page is for doing it without the wizard and without `import`. Make the LiftOff project in a
+new folder, with a scratch database (see [Project files and connections](configuration.md)):
 
-   ```toml
-   [[project.filters]]
-   action = "exclude"
-   object = "table"
-   pattern = "schema_migrations"
-   ```
+```sh
+liftoff init --name shop --engine postgresql
+```
 
-Try it on a restored copy of production first.
+Leave the old tool's table out of comparisons, in `liftoff.toml`. Its name is in the section about
+your tool:
 
-## A new start
+```toml
+[[project.filters]]
+action = "exclude"
+object = "table"
+pattern = "schema_migrations"
+```
+
+### A new start
 
 ```sh
 liftoff -e prod adopt        # writes B0001 from production, checks it, and records it there
@@ -56,7 +127,7 @@ and everything else about `adopt`, is in [Existing databases](existing-databases
 `B0001` has the schema, not the rows. For tables whose rows belong to the schema, such as countries
 or status codes, see [Reference data](configuration.md#reference-data).
 
-## Keep the scripts
+### Keep the scripts
 
 1. Copy the scripts to `migrations`, named `V<version>__<description>.sql`. A script that undoes one
    has the same name with a `U`. The sections below have a command for it.

@@ -201,9 +201,7 @@ const COMMANDS: Record<string, Command> = {
           `  migrations: ${r.migrations}   schemas: ${r.schemas.join(', ')}`,
           ...r.notes.map((n) => `  note: ${n}`),
           ...r.not_converted.map((n) => `  not converted: ${n}`),
-          Config.load(ctx.root).project.engine !== 'postgresql'
-            ? 'Next, per database that already ran the scripts: liftoff -e <environment> baseline --version <the latest version it ran>'
-            : `Next, per database: liftoff -e <environment> import-flyway-history --table ${r.flyway_table}`,
+          `Next, per database: liftoff -e <environment> import-flyway-history --table ${r.flyway_table}`,
         ]
         return [r, text.join('\n')]
       }

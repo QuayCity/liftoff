@@ -345,7 +345,7 @@ export function Move({ from, onOpen, onClose }: { from?: string; onOpen: (p: Pro
             {plan.notes.map((n) => <InlineAlert key={n} tone="info" title="Note">{n}</InlineAlert>)}
             <div className="grid min-h-0 grid-cols-[18rem_1fr] gap-4">
               <ul aria-label="Scripts" className="max-h-[28rem] overflow-auto rounded-md border border-border">
-                {plan.scripts.map((s, i) => <li key={s.name}><button aria-pressed={i === picked} onClick={() => setPicked(i)} className={cx('block w-full px-3 py-1.5 text-left font-mono text-xs break-all hover:bg-surface-sunken', i === picked && 'bg-accent-subtle')}>{s.name}<span className="block text-muted">{s.undo === undefined ? s.from : `${s.from}, with an undo script`}</span></button></li>)}
+                {plan.scripts.map((s, i) => <li key={s.name}><button aria-pressed={i === picked} onClick={() => setPicked(i)} className={cx('block w-full px-3 py-1.5 text-left font-mono text-xs wrap-anywhere hover:bg-surface-sunken', i === picked && 'bg-accent-subtle')}>{s.name}<span className="block break-words text-muted">{s.undo === undefined ? s.from : `${s.from}, with an undo script`}</span></button></li>)}
               </ul>
               {script && <div tabIndex={0} role="region" aria-label={`Script ${script.name}`} className="max-h-[28rem] overflow-auto"><DiffView before={script.before} after={script.undo === undefined ? script.sql : `${script.sql}\n-- the undo script, U${script.name.slice(1)}\n${script.undo}`} beforeLabel={script.from} afterLabel={script.name} /></div>}
             </div>

@@ -28,7 +28,7 @@ Flyway-style options (`-url=…`, `-user=…`, `-locations=filesystem:…`) are 
 - **Existing databases and baselines:** [`adopt`](#adopt), [`squash`](#squash), [`rebaseline`](#rebaseline)
 - **Compare:** [`compare`](#compare), [`snapshot`](#snapshot), [`data-compare`](#data-compare)
 - **Teams and pipelines:** [`renumber`](#renumber), [`ci`](#ci), [`mcp`](#mcp)
-- **Flyway:** [`import-flyway-history`](#import-flyway-history)
+- **Moving from another tool:** [`import`](#import), [`import-history`](#import-history), [`import-flyway-history`](#import-flyway-history)
 
 ## Projects and settings
 
@@ -48,6 +48,7 @@ Options:
       --role <NAME=ROLE>             With --from-flyway: the role for an environment, e.g. live=prod (repeatable)
       --preview                      With --from-flyway: show what would be converted, and write nothing
       --sample                       Start from a small sample shop project (an empty folder only)
+      --check                        Only look at the folder: whether a project can go there, and what already uses it
       --connect-timeout <SECONDS>    Keep trying to connect for this many seconds when the server is not ready yet (an Azure SQL database that wakes up, a failover); 0: try once [default: 60]
 ```
 
@@ -519,7 +520,44 @@ Options:
       --connect-timeout <SECONDS>    Keep trying to connect for this many seconds when the server is not ready yet (an Azure SQL database that wakes up, a failover); 0: try once [default: 60]
 ```
 
-## Flyway
+## Moving from another tool
+
+### import
+
+Take over the project of another migration tool, in a new folder. The old files are only read, and no database is touched
+
+```
+Usage: liftoff import [OPTIONS]
+
+Options:
+      --from <DIR>                   Folder of the old project
+      --to <DIR>                     Folder for the new LiftOff project
+      --tool <TOOL>                  Which tool, when the files do not tell: flyway, liquibase, atlas, dbup, golang-migrate, dbmate, efcore, alembic, ssdt, pgroll, bytebase
+      --preview                      Show the scripts and what does not carry over, and write nothing
+      --new-start                    Leave the old scripts behind: `liftoff adopt` then writes one script from a database
+      --name <NAME>                  Project name (default: the name of the new folder)
+      --engine <ENGINE>              postgresql, sqlserver, mysql, oracle or sqlite, when no connection in the old settings tells
+      --table <TABLE>                The old tool's own table, when it has another name than usual
+      --changelog <FILE>             Liquibase: the changelog to start from, when the folder has more than one
+      --contexts <ENVIRONMENT=CONTEXTS> Liquibase: the contexts used on an environment, e.g. test=test,demo; test= when none were given (repeatable)
+      --variable <NAME=VALUE>        DbUp: the value of a $NAME$ variable (repeatable)
+      --use-folder                   Go on when the new folder is already used by something else (nothing there is replaced)
+      --connect-timeout <SECONDS>    Keep trying to connect for this many seconds when the server is not ready yet (an Azure SQL database that wakes up, a failover); 0: try once [default: 60]
+```
+
+### import-history
+
+After import: check an environment against the scripts, and record what the old tool ran there. Runs none of them
+
+```
+Usage: liftoff import-history [OPTIONS]
+
+Options:
+      --scratch <NAME>               Scratch environment to build the scripts on; it gets erased (default: the one with role scratch)
+      --accept-differences           Record also when the database differs from what its scripts build; the differences then show up as drift
+      --preview                      Only check and show, and record nothing
+      --connect-timeout <SECONDS>    Keep trying to connect for this many seconds when the server is not ready yet (an Azure SQL database that wakes up, a failover); 0: try once [default: 60]
+```
 
 ### import-flyway-history
 

@@ -109,8 +109,8 @@ From the command palette (**Ctrl+Shift+P**), all starting with **LiftOff:**:
 
 | command | does |
 | --- | --- |
-| **New Project** | create `liftoff.toml`, `migrations/` and `schema-model/`, empty or with the sample |
-| **Import Flyway Project** | convert `flyway.toml`: the environments and their roles, what does not carry over, then (PostgreSQL) copying the history |
+| **New Project** | create `liftoff.toml`, `migrations/` and `schema-model/`, empty or with the sample. It asks for the folder, and warns when something else already uses it |
+| **Move from Another Tool** | the wizard that takes over a project of Flyway, Liquibase, Atlas, DbUp and others, in a new folder (see [Moving from another tool](moving.md#the-wizard)) |
 | **Adopt Existing Database…** | capture a database as `B0001` (see [Existing databases](existing-databases.md)) |
 | **Rebaseline Project…** | replace the scripts up to a version with a baseline script |
 | **Set Up Pipeline** | write the GitHub Actions workflow (for Azure DevOps, use **Pipelines** in the LiftOff panel) |

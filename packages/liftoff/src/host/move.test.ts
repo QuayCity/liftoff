@@ -5,6 +5,7 @@ import * as path from 'node:path'
 import { test } from 'node:test'
 import { open } from '../core/db.ts'
 import { commands, type Host } from './commands.ts'
+import { serverName } from './move.ts'
 
 process.env.LIFTOFF_NO_KEYRING ??= '1'
 
@@ -59,4 +60,19 @@ test('the wizard: read, databases, preview, proof, project, history', async () =
   await call('move_record', { path: to, env: 'prod', accept: false })
   assert.deepEqual(await call('move_state', { path: to }), [{ name: 'prod', role: 'prod', recorded: true, error: null }])
   assert.equal((await call('move_finish', { path: to })).moving, null)
+})
+
+test('the password in the old settings goes to its own server only', () => {
+  const same = [
+    ['postgres://db/shop', 'postgres://me@DB:5432/shop_scratch'],
+    ['jdbc:sqlserver://db;databaseName=shop', 'sqlserver://db;databaseName=shop_scratch;encrypt=true'],
+    ['oracle://db/freepdb1', 'oracle://db:1521/other'],
+  ]
+  const other = [
+    ['postgres://db/shop', 'postgres://db2/shop'], ['postgres://db/shop', 'postgres://db:5433/shop'], ['postgres://db/shop', 'postgres://db/shop?host=db2'],
+    ['sqlserver://db;databaseName=shop', 'sqlserver://db2;databaseName=shop'], ['sqlserver://db;databaseName=shop', 'sqlserver://db;portNumber=1444;databaseName=shop'],
+    ['jdbc:oracle:thin:@//db:1521/x', 'jdbc:oracle:thin:@//db2:1521/x'], ['postgres://${env.A}/shop', 'postgres://${env.B}/shop'],
+  ]
+  for (const [a, b] of same) assert.equal(serverName(a), serverName(b), `${a} and ${b}`)
+  for (const [a, b] of other) assert.notEqual(serverName(a), serverName(b), `${a} and ${b}`)
 })
