@@ -88,11 +88,12 @@ with the old scripts. They only copy.
 
 ## Liquibase
 
-**Its tables:** `DATABASECHANGELOG` and `DATABASECHANGELOGLOCK`. One filter covers both; capitals
-do not matter:
+**Its tables:** `DATABASECHANGELOG` and `DATABASECHANGELOGLOCK`. One filter covers both. Filters look at
+capitals: write it as the table is in your database, which is in small letters on PostgreSQL, and in
+capitals on most others:
 
 ```toml
-pattern = "databasechangelog*"
+pattern = "DATABASECHANGELOG*"
 ```
 
 **A new start** is the simplest way, whatever the format of your changelog.

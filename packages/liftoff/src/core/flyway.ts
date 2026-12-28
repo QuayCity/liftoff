@@ -5,12 +5,11 @@
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { parse } from 'smol-toml'
-import { Config, defaultSchemas, initWith, PROJECT_FILE, redactUrl, saveEnvironment, saveProject, type Role } from './config.ts'
-import { open, type HistoryRow } from './db.ts'
+import { Config, defaultSchemas, initWith, PROJECT_FILE, redactUrl, saveEnvironment, saveProject, type Engine, type Environment, type Filter, type Role } from './config.ts'
+import { withConn, type HistoryRow } from './db.ts'
 import { configError, validateError } from './errors.ts'
-import { compareVersions, parseVersion, scan } from './migration.ts'
-import { PgConn, quoteIdent } from './postgres.ts'
-import { lockOptions, quiet, type Log } from './runner.ts'
+import { compareVersions, parseVersion, scan, type Script } from './migration.ts'
+import { quiet, recordRows, type Log, type OldRow } from './runner.ts'
 import { keychainEnabled } from './keychain.ts'
 
 export const DEFAULT_TABLE = 'flyway_schema_history'
@@ -48,6 +47,20 @@ export type ConvertOptions = {
   roles?: Record<string, Role>
   /** work out the report without writing anything */
   preview?: boolean
+}
+
+/** A Flyway project as LiftOff understands it, before anything is written. */
+export type FlywayProject = {
+  report: ConvertReport
+  engine: Engine
+  schemas: string[]
+  placeholders: Record<string, string>
+  filters: Filter[]
+  /** every `filesystem:` location, from the project's folder */
+  folders: string[]
+  /** the project's own prefixes, separator and suffixes (sqlMigrationPrefix, …) */
+  naming: Record<string, string>
+  environments: { name: string; env: Environment; skipped: boolean }[]
 }
 
 /** Everything read from either format, before liftoff.toml is written. */
@@ -153,11 +166,10 @@ export function interpolateFlyway(v: string): string {
   return v.replace(/\$\{([^}]*)\}/g, (_, k: string) => `\${env.${k.startsWith('env.') ? k.slice(4) : k}}`)
 }
 
-/**
- * Writes liftoff.toml (and credentials to the keychain or the user file) from the folder's Flyway
- * config. The Flyway files are left untouched; refuses when liftoff.toml already exists.
- */
-export function convert(root: string, name: string, useKeychain = keychainEnabled(), o: ConvertOptions = {}): ConvertReport {
+const NAMING = ['sqlMigrationPrefix', 'repeatableSqlMigrationPrefix', 'undoSqlMigrationPrefix', 'baselineMigrationPrefix', 'sqlMigrationSeparator', 'sqlMigrationSuffixes']
+
+/** Reads the folder's Flyway config. With `copied` the scripts go to a new folder, so more locations and other names are no problem. */
+export function readProject(root: string, o: ConvertOptions = {}, copied = false): FlywayProject {
   const found = detect(root)
   let source = found.find((p) => p.endsWith('.toml')) ?? found[0]
   if (!source) throw configError(`no flyway.toml or flyway.conf in ${root}`)
@@ -166,11 +178,9 @@ export function convert(root: string, name: string, useKeychain = keychainEnable
     if (!found.includes(chosen)) throw configError(`${o.source} is not one of the Flyway config files here: ${found.map((f) => path.relative(root, f)).join(', ')}`)
     source = chosen
   }
-  const write = !o.preview
-  if (fs.existsSync(path.join(root, PROJECT_FILE))) throw configError(`${PROJECT_FILE} already exists; remove it to convert again`)
   const text = fs.readFileSync(source, 'utf8')
   const p = source.endsWith('.toml') ? parseToml(text) : parseConf(text)
-  const r: ConvertReport = { source, sources: found, written: '', environments: [], migrations: '', schemas: [], flyway_table: '', not_converted: [], notes: [], planned: [], preview: !write }
+  const r: ConvertReport = { source, sources: found, written: '', environments: [], migrations: '', schemas: [], flyway_table: '', not_converted: [], notes: [], planned: [], preview: true }
   for (const other of found.filter((f) => f !== source)) r.notes.push(`${other} was also found and was not merged; ${source} was used`)
 
   const desktop = new Map([...p.settings].filter(([k]) => k.startsWith('flywayDesktop.')).map(([k, v]) => [k.slice('flywayDesktop.'.length), v]))
@@ -183,10 +193,11 @@ export function convert(root: string, name: string, useKeychain = keychainEnable
   // The migrations folder: the first filesystem location.
   const locations = (take('locations') ?? '').split(',').map((s) => s.trim()).filter(Boolean)
   let folder: string | undefined
+  const folders: string[] = []
   for (const l of locations) {
     if (!l.startsWith('filesystem:')) r.not_converted.push(`locations ${l}: only filesystem: locations are supported (classpath and cloud locations are not)`)
-    else if (folder === undefined) folder = l.slice('filesystem:'.length).replace(/^(\.\/)+/, '')
-    else r.not_converted.push(`locations ${l}: LiftOff reads one migrations folder (${folder}); move ${l.slice('filesystem:'.length)} into it`)
+    else if (folders.push(l.slice('filesystem:'.length).replace(/^(\.\/)+/, '')) === 1) folder = folders[0]
+    else if (!copied) r.not_converted.push(`locations ${l}: LiftOff reads one migrations folder (${folder}); move ${l.slice('filesystem:'.length)} into it`)
   }
   if (folder === undefined) r.notes.push("no filesystem location set; using Flyway's default folder `sql`")
   r.migrations = folder ?? 'sql'
@@ -207,6 +218,9 @@ export function convert(root: string, name: string, useKeychain = keychainEnable
   const placeholders = Object.fromEntries([...p.settings].filter(([k]) => k.startsWith('placeholders.')).map(([k, v]) => [k.slice('placeholders.'.length), interpolateFlyway(v)]))
   for (const k of [...p.settings.keys()]) if (k.startsWith('placeholders.')) p.settings.delete(k)
 
+  const naming: Record<string, string> = {}
+  for (const k of NAMING) if (p.settings.has(k)) naming[k] = p.settings.get(k)!
+
   // Settings understood but not needed, and ones that cannot be carried over.
   for (const [k, v] of p.settings) {
     let reason: string
@@ -214,7 +228,8 @@ export function convert(root: string, name: string, useKeychain = keychainEnable
     if (k.startsWith('placeholder')) reason = 'LiftOff always replaces `${name}` placeholders, with Flyway\'s default `${` `}` markers'
     else if (k.startsWith('callbacks')) reason = 'Java callbacks need a JVM and are not supported; SQL callback files (beforeMigrate.sql, afterMigrate.sql, …) in the migrations folder run as they are'
     else if (k.startsWith('javaMigrations') || k.startsWith('resolvers')) reason = 'Java migrations and resolvers need a JVM; they are not supported'
-    else if (['sqlMigrationPrefix', 'repeatableSqlMigrationPrefix', 'undoSqlMigrationPrefix', 'sqlMigrationSeparator', 'sqlMigrationSuffixes'].includes(k)) {
+    else if (NAMING.includes(k)) {
+      if (copied) continue
       reason = 'LiftOff uses the standard V/R/U/B prefixes, `__` and `.sql`; rename the files'
     } else if (['outOfOrder', 'target', 'validateOnMigrate', 'ignoreMigrationPatterns', 'mixed', 'group'].includes(k)) reason = 'a per-run option in LiftOff; pass it on the command line'
     else if (['baselineOnMigrate', 'baselineVersion', 'baselineDescription'].includes(k)) reason = 'use `liftoff baseline` once per database instead'
@@ -222,12 +237,9 @@ export function convert(root: string, name: string, useKeychain = keychainEnable
     r.not_converted.push(`${k} = ${v}: ${reason}`)
   }
 
-  if (write) {
-    initWith(root, name, engine, r.migrations, schemas)
-    // Flyway's history table stays in the databases; it is not part of the schema to compare or migrate.
-    const filters = [{ action: 'exclude' as const, object: 'table', pattern: r.flyway_table }]
-    saveProject(root, { ...Config.load(root).project, placeholders, filters })
-  }
+  // Flyway's history table stays in the databases; it is not part of the schema to compare or migrate.
+  const filters = [{ action: 'exclude' as const, object: 'table', pattern: r.flyway_table }]
+  const environments: FlywayProject['environments'] = []
   r.notes.push(`${r.flyway_table} is left out of comparisons (a filter in liftoff.toml), so no migration creates or drops it`)
   if (r.flyway_table !== DEFAULT_TABLE) r.notes.push(`Flyway's history table is ${r.flyway_table}; pass it to the history import`)
 
@@ -249,11 +261,10 @@ export function convert(root: string, name: string, useKeychain = keychainEnable
     const envPlaceholders = Object.fromEntries([...fields].filter(([k]) => k.startsWith('placeholders.')).map(([k, v]) => [k.slice('placeholders.'.length), interpolateFlyway(v)]))
     const skipped = o.only !== undefined && !o.only.includes(saveName)
     r.planned.push({ name: saveName, role, url: redactUrl(url), user: user ?? null, has_password: password !== undefined || redactUrl(url) !== url, skipped })
-    if (skipped || !write) continue
-    saveEnvironment(
-      root,
-      saveName,
-      {
+    environments.push({
+      name: saveName,
+      skipped,
+      env: {
         url,
         user: user === undefined ? undefined : interpolateFlyway(user),
         password: password === undefined ? undefined : interpolateFlyway(password),
@@ -261,19 +272,34 @@ export function convert(root: string, name: string, useKeychain = keychainEnable
         allow_clean: cleanAllowed && role !== 'prod',
         placeholders: envPlaceholders,
       },
-      true,
-      useKeychain,
-    )
+    })
+    if (skipped) continue
     for (const k of fields.keys()) {
       if (!['url', 'user', 'password', 'schemas'].includes(k) && !k.startsWith('placeholders.')) r.not_converted.push(`environments.${envName}.${k}: not used by LiftOff`)
     }
-    r.environments.push(saveName)
   }
   for (const n of [...(o.only ?? []), ...Object.keys(o.roles ?? {})]) {
     if (!r.planned.some((p) => p.name === n)) throw configError(`the Flyway config has no environment '${n}'; it has: ${r.planned.map((p) => p.name).join(', ') || 'none'}`)
   }
-  r.written = write ? path.join(root, PROJECT_FILE) : ''
-  return r
+  return { report: r, engine, schemas, placeholders, filters, folders: folders.length ? folders : [r.migrations], naming, environments }
+}
+
+/**
+ * Writes liftoff.toml (and credentials to the keychain or the user file) from the folder's Flyway
+ * config. The Flyway files are left untouched; refuses when liftoff.toml already exists.
+ */
+export function convert(root: string, name: string, useKeychain = keychainEnabled(), o: ConvertOptions = {}): ConvertReport {
+  const p = readProject(root, o)
+  const r = p.report
+  if (fs.existsSync(path.join(root, PROJECT_FILE))) throw configError(`${PROJECT_FILE} already exists; remove it to convert again`)
+  if (o.preview) return r
+  initWith(root, name, p.engine, r.migrations, p.schemas)
+  saveProject(root, { ...Config.load(root).project, placeholders: p.placeholders, filters: p.filters })
+  for (const e of p.environments.filter((e) => !e.skipped)) {
+    saveEnvironment(root, e.name, e.env, true, useKeychain)
+    r.environments.push(e.name)
+  }
+  return Object.assign(r, { written: path.join(root, PROJECT_FILE), preview: false })
 }
 
 /* ---------- one-time history import ---------- */
@@ -289,6 +315,39 @@ export type HistoryImport = {
   attention: string[]
 }
 
+/** Flyway's rows as LiftOff's own: matched with the scripts by version (or description), for `recordRows`. */
+export function translateRows(rows: HistoryRow[], scripts: Script[], acceptEdited: boolean): { rows: OldRow[]; skipped: string[]; edited: string[]; attention: string[]; unknown: string[] } {
+  const t = { rows: [] as OldRow[], skipped: [] as string[], edited: [] as string[], attention: [] as string[], unknown: [] as string[] }
+  for (const original of rows) {
+    const r = { ...original }
+    if (r.type === 'SCHEMA') {
+      t.skipped.push(`rank ${r.installed_rank}: ${r.script} (schema creation marker)`)
+      continue
+    }
+    // A baseline migration (B script) puts the database at its version.
+    if (r.type === 'SQL_BASELINE') r.type = 'BASELINE'
+    if (['JDBC', 'SPRING_JDBC', 'SCRIPT', 'CUSTOM', 'UNDO_JDBC', 'UNDO_SCRIPT'].includes(r.type)) {
+      t.attention.push(`${r.script} (${r.type}): not a .sql script; if it is retired, \`liftoff repair\` marks it as forgotten`)
+    }
+    if (r.success && (r.type === 'SQL' || r.type === 'UNDO_SQL')) {
+      const v = r.version === null ? undefined : parseVersion(r.version)
+      const kind = r.version === null ? 'repeatable' : r.type === 'UNDO_SQL' ? 'undo' : 'versioned'
+      const file = scripts.find((s) => s.kind === kind && (v ? compareVersions(s.version, v) === 0 : s.description === r.description))
+      if (!file) t.unknown.push(r.script)
+      else {
+        if (r.checksum !== file.checksum) {
+          t.edited.push(`${file.fileName}: ran with checksum ${r.checksum ?? 0}, the file now has ${file.checksum}`)
+          if (acceptEdited) r.checksum = file.checksum
+        }
+        // Flyway stores the path relative to the location; LiftOff stores the file name.
+        r.script = file.fileName
+      }
+    }
+    t.rows.push({ ...r, executionTime: r.execution_time, on: r.installed_on, by: r.installed_by })
+  }
+  return t
+}
+
 /**
  * Copies `<schema>.<fromTable>` into LiftOff's history table on one environment. Refuses when
  * LiftOff already has history there, or when applied scripts were edited (unless `acceptEdited`,
@@ -298,68 +357,17 @@ export async function importHistory(cfg: Config, envName: string | undefined, fr
   const [name, env] = cfg.pick(envName)
   const [schema, table] = [cfg.historySchema(), cfg.project.history_table]
   if (fromTable === table) throw configError("the Flyway table and LiftOff's history table must have different names")
-  const conn = await open(name, env)
-  if (!(conn instanceof PgConn)) {
-    await conn.close()
-    throw configError(`importing Flyway history works on PostgreSQL only for now; on ${conn.engine}, baseline the database at Flyway's latest version instead`)
-  }
-  const c = conn
-  const held = await c.lock(schema, table, lockOptions(cfg, name, env, log))
-  try {
-    if (!(await c.historyExists(schema, fromTable))) throw configError(`${name} has no ${schema}.${fromTable}`)
-    await c.ensureHistory(schema, table)
-    if ((await c.readHistory(schema, table)).length) throw validateError(`${name} already has LiftOff history; the import only runs once`)
+  const rows = await withConn(name, env, async (c) => {
     const rows = await c.readHistory(schema, fromTable)
-    const scripts = scan(cfg.migrationsDir())
-    const report: HistoryImport = { environment: name, imported: 0, skipped: [], edited: [], attention: [] }
-    const out: HistoryRow[] = []
-    for (const original of rows) {
-      const r = { ...original }
-      if (r.type === 'SCHEMA') {
-        report.skipped.push(`rank ${r.installed_rank}: ${r.script} (schema creation marker)`)
-        continue
-      }
-      // A baseline migration (B script) puts the database at its version.
-      if (r.type === 'SQL_BASELINE') r.type = 'BASELINE'
-      if (['JDBC', 'SPRING_JDBC', 'SCRIPT', 'CUSTOM', 'UNDO_JDBC', 'UNDO_SCRIPT'].includes(r.type)) {
-        report.attention.push(`${r.script} (${r.type}): not a .sql script; if it is retired, \`liftoff repair\` marks it as forgotten`)
-      }
-      if (r.success && (r.type === 'SQL' || r.type === 'UNDO_SQL')) {
-        const base = r.script.split(/[/\\]/).at(-1)
-        const v = r.version === null ? undefined : parseVersion(r.version)
-        const file = scripts.find((s) => s.fileName === base && (s.kind === 'repeatable' || (v && compareVersions(s.version, v) === 0)))
-        if (file && r.checksum !== file.checksum) {
-          report.edited.push(`${file.fileName}: ran with checksum ${r.checksum ?? 0}, the file now has ${file.checksum}`)
-          if (acceptEdited) r.checksum = file.checksum
-        }
-        // Flyway stores the path relative to the location; LiftOff stores the file name.
-        if (file) r.script = file.fileName
-      }
-      out.push(r)
-    }
-    if (report.edited.length && !acceptEdited) {
-      throw validateError(`scripts changed after they ran on ${name}:\n${report.edited.join('\n')}\nRestore them, or import with --accept-edited to keep the current files`)
-    }
-    const t = `${quoteIdent(schema)}.${quoteIdent(table)}`
-    await c.batch('BEGIN')
-    try {
-      for (const r of out) {
-        await c.rows(
-          `insert into ${t} (installed_rank, version, description, type, script, checksum, installed_by, installed_on, execution_time, success)
-           values ($1, $2, $3, $4, $5, $6, $7, to_timestamp($8, 'YYYY-MM-DD"T"HH24:MI:SS"Z"') at time zone 'UTC', $9, $10)`,
-          [r.installed_rank, r.version, r.description, r.type, r.script, r.checksum, r.installed_by, r.installed_on, r.execution_time, r.success],
-        )
-      }
-    } catch (e) {
-      await c.batch('ROLLBACK').catch(() => {})
-      throw e
-    }
-    await c.batch('COMMIT')
-    report.imported = out.length
-    log('info', `Imported ${out.length} history row(s) from ${schema}.${fromTable} into ${schema}.${table} on ${name}; Flyway's table was left as it was`)
-    return report
-  } finally {
-    await held.release()
-    await c.close()
+    if (!rows.length) throw configError(`${name} has no ${[schema, fromTable].filter(Boolean).join('.')}, or nothing is in it`)
+    if ((await c.readHistory(schema, table)).length) throw validateError(`${name} already has LiftOff history; the import only runs once`)
+    return rows
+  })
+  const t = translateRows(rows, scan(cfg.migrationsDir()), acceptEdited)
+  if (t.edited.length && !acceptEdited) {
+    throw validateError(`scripts changed after they ran on ${name}:\n${t.edited.join('\n')}\nRestore them, or import with --accept-edited to keep the current files`)
   }
+  await recordRows(cfg, name, t.rows, `from ${fromTable}`, log)
+  log('info', `Imported ${t.rows.length} history row(s) from ${fromTable} into ${table} on ${name}; Flyway's table was left as it was`)
+  return { environment: name, imported: t.rows.length, skipped: t.skipped, edited: t.edited, attention: t.attention }
 }

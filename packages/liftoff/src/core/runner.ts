@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto'
 import * as os from 'node:os'
 import type { Config, Environment } from './config.ts'
 import { BaselineDiffersError, configError, DbError, isTemporary, LiftoffError, MigrationError, notBaselinedError, requireError, validateError } from './errors.ts'
-import { activityTable, dialect, open, type Conn, type EngineName, type Held, type HistoryRow, type LockOptions } from './db.ts'
+import { activityTable, dialect, open, type Conn, type EngineName, type Held, type HistoryRow, type NewRow, type LockOptions } from './db.ts'
 import { run as git } from './git.ts'
 import { applyPlaceholders, compareVersions, encodingNote, holds, isFor, misnamedNote, parseExpression, parseVersion, scan, scanCallbacks, versionKey, versionNote, type Callback, type Event, type Kind, type Script, type Version } from './migration.ts'
 import { batchStatement, runBatches } from './batch.ts'
@@ -1041,3 +1041,27 @@ export async function markApplied(cfg: Config, envName: string | undefined, scri
   })
 }
 
+
+/** A row for something another tool ran, with when and by whom, as far as that is known. */
+export type OldRow = NewRow & { on: string | null; by?: string }
+
+/** Records what another tool ran, on a database without LiftOff history. Runs nothing. */
+export async function recordRows(cfg: Config, envName: string | undefined, rows: OldRow[], detail: string, log: Log = quiet): Promise<void> {
+  await withSession(cfg, envName, log, 'import-history', async (s) => {
+    if (s.rows.length) throw validateError(`${s.name} already has migration history; what another tool ran is recorded only once`)
+    s.audit.detail = detail
+    s.audit.scripts = () => rows.map((r) => r.script)
+    const t = historyName(s.c, s.schema, s.table)
+    const text = (v: string) => `'${(s.c.engine === 'MySQL' ? v.replaceAll('\\', '\\\\') : v).replaceAll("'", "''")}'`
+    await transact(s.c, { transactional: true, own: false }, async () => {
+      for (const [i, r] of rows.entries()) {
+        await s.c.insertHistory(s.schema, s.table, r)
+        const iso = r.on && !Number.isNaN(Date.parse(r.on)) ? new Date(r.on).toISOString().slice(0, 19) : undefined
+        const when = iso && (s.c.engine === 'SQLite' ? `'${iso}Z'` : s.c.engine === 'Oracle' ? `TIMESTAMP '${iso.replace('T', ' ')}'` : `'${iso}'`)
+        const set = [when && `installed_on = ${when}`, r.by && `installed_by = ${text(r.by.slice(0, 100))}`].filter(Boolean)
+        if (set.length) await s.c.batch(`UPDATE ${t} SET ${set.join(', ')} WHERE installed_rank = ${i + 1}`)
+      }
+    })
+    log('info', `Recorded ${rows.length} script(s) on ${s.name} without running them`)
+  })
+}

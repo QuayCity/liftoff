@@ -5,6 +5,8 @@ export type ErrorCode =
   | 'LIFTOFF_CONFIG'
   /** the desktop app: the folder has a Flyway project to convert */
   | 'LIFTOFF_FLYWAY_PROJECT'
+  /** the folder chosen for a new project is used by something else */
+  | 'LIFTOFF_FOLDER_IN_USE'
   | 'LIFTOFF_CONNECT'
   | 'LIFTOFF_MIGRATION_FAILED'
   | 'LIFTOFF_VALIDATE'
