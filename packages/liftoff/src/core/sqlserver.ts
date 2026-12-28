@@ -6,15 +6,10 @@
 import { InteractiveBrowserCredential } from '@azure/identity'
 import { Connection, Request, TYPES, type ConnectionConfiguration } from 'tedious'
 import type { Environment } from './config.ts'
+import { msLit as lit, msQuote as quote } from './names.ts'
 import { DbError, connectError, isTemporary, tooSlowError } from './errors.ts'
 import { acquire, activityRow, ownTables, type Activity, type Conn, type Held, type HistoryRow, type LockOptions, type NewActivity, type NewRow, type ServerInfo } from './db.ts'
 import { splitBatches } from './migration.ts'
-
-/** `[name]`, with `]` doubled, as QUOTENAME does. */
-export const quote = (s: string) => `[${s.replaceAll(']', ']]')}]`
-
-/** `N'text'`, with `'` doubled. */
-export const lit = (s: string) => `N'${s.replaceAll("'", "''")}'`
 
 /** `sqlserver://host[\instance][:port];databaseName=shop;encrypt=true` (the JDBC form, with or without `jdbc:`). */
 export function parseUrl(url: string): { server: string; port?: number; instance?: string; props: Map<string, string> } {
@@ -85,12 +80,6 @@ export function signIn(props: Map<string, string>, user: string | undefined, pas
 export function describeConnectError(message: string): string {
   if (!/self[- ]signed certificate|unable to verify the first certificate|unable to get local issuer certificate|certificate has expired/i.test(message)) return message
   return `${message.replace(/;\s*if the root CA is installed locally.*$/i, '')}. The server's certificate is not trusted by this computer: install its CA certificate, or, for a server you know (e.g. a local container), trust it with trustServerCertificate=true (in the app: Trust the server certificate)`
-}
-
-/** The same URL pointing at another database on the same server. */
-export function withDatabase(url: string, db: string): string {
-  const parts = url.split(';').filter((p) => !/^\s*(databaseName|database)\s*=/i.test(p))
-  return [...parts, `databaseName=${db}`].join(';')
 }
 
 /** A SQL Server error with its number and line, e.g. `Invalid object name 'x'. (error 208, line 2)` */

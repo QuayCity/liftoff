@@ -7,36 +7,13 @@
 
 import oracledb from 'oracledb'
 import type { Environment } from './config.ts'
+import { oraLit as lit, oraQuote as quote } from './names.ts'
 import { DbError, connectError, isTemporary } from './errors.ts'
 import { sqlplusNoise } from './sql.ts'
 import { acquire, activityRow, ownTables, type Activity, type Conn, type Held, type HistoryRow, type LockOptions, type NewActivity, type NewRow, type ServerInfo } from './db.ts'
 
 // Long texts (view and routine sources, DBMS_METADATA) come back as strings.
 oracledb.fetchAsString = [oracledb.CLOB]
-
-const RESERVED = new Set(
-  (
-    'ACCESS ADD ALL ALTER AND ANY AS ASC AUDIT BETWEEN BY CHAR CHECK CLUSTER COLUMN COMMENT COMPRESS CONNECT CREATE CURRENT DATE DECIMAL ' +
-    'DEFAULT DELETE DESC DISTINCT DROP ELSE EXCLUSIVE EXISTS FILE FLOAT FOR FROM GRANT GROUP HAVING IDENTIFIED IMMEDIATE IN INCREMENT ' +
-    'INDEX INITIAL INSERT INTEGER INTERSECT INTO IS LEVEL LIKE LOCK LONG MAXEXTENTS MINUS MLSLABEL MODE MODIFY NOAUDIT NOCOMPRESS NOT ' +
-    'NOWAIT NULL NUMBER OF OFFLINE ON ONLINE OPTION OR ORDER PCTFREE PRIOR PUBLIC RAW RENAME RESOURCE REVOKE ROW ROWID ROWNUM ROWS ' +
-    'SELECT SESSION SET SHARE SIZE SMALLINT START SUCCESSFUL SYNONYM SYSDATE TABLE THEN TO TRIGGER UID UNION UNIQUE UPDATE USER ' +
-    'VALIDATE VALUES VARCHAR VARCHAR2 VIEW WHENEVER WHERE WITH'
-  ).split(' '),
-)
-
-/**
- * A name as Oracle stores it, written so it reads back the same: a plain upper-case name bare and
- * in lower case (Oracle folds it back), anything else double-quoted.
- */
-export function quote(s: string): string {
-  return /^[A-Z][A-Z0-9_$#]*$/.test(s) && !RESERVED.has(s) ? s.toLowerCase() : `"${s.replaceAll('"', '""')}"`
-}
-
-/** `'text'`, with `'` doubled. */
-export const lit = (s: string) => `'${s.replaceAll("'", "''")}'`
-
-export const isOracleUrl = (url: string) => /^(oracle:\/\/|jdbc:oracle:)/i.test(url.trim())
 
 type Target = { connectString: string; user?: string; password?: string }
 
@@ -160,10 +137,7 @@ function wrap(e: unknown): never {
   throw e instanceof Error ? new DbError(e.message) : e
 }
 
-/** A long text (JSON lists of keys) bound as a CLOB, so it is not cut off at 32 KB. */
-export const clob = (val: string) => ({ val, type: oracledb.DB_TYPE_CLOB })
-
-type Param = string | number | boolean | null | ReturnType<typeof clob>
+type Param = string | number | boolean | null | { val: string; type: oracledb.DbType }
 
 export class OracleConn implements Conn {
   readonly engine = 'Oracle' as const
@@ -207,6 +181,11 @@ export class OracleConn implements Conn {
   }
 
   /** Rows as arrays; parameters are :1, :2, … */
+  /** A long text (JSON lists of keys) bound as a CLOB, so it is not cut off at 32 KB. */
+  clob(val: string): Param {
+    return { val, type: oracledb.DB_TYPE_CLOB }
+  }
+
   async query(sql: string, params: Param[] = []): Promise<unknown[][]> {
     try {
       const r = await this.c.execute(sql, params.map((p) => (typeof p === 'boolean' ? (p ? 1 : 0) : p)), { outFormat: oracledb.OUT_FORMAT_ARRAY, autoCommit: !this.inTx })

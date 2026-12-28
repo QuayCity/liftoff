@@ -7,16 +7,9 @@
 
 import mysql from 'mysql2/promise'
 import type { Environment } from './config.ts'
+import { myLit as lit, myQuote as quote } from './names.ts'
 import { DbError, connectError, isTemporary, messageOf, tooSlowError } from './errors.ts'
 import { acquire, activityRow, ownTables, plainNotice, sleep, type Activity, type Conn, type Held, type HistoryRow, type LockOptions, type NewActivity, type NewRow, type ServerInfo } from './db.ts'
-
-/** `` `name` ``, with `` ` `` doubled. */
-export const quote = (s: string) => `\`${s.replaceAll('`', '``')}\``
-
-/** `'text'`, with `'` and `\` escaped. */
-export const lit = (s: string) => `'${s.replaceAll('\\', '\\\\').replaceAll("'", "''")}'`
-
-export const isMySqlUrl = (url: string) => /^(jdbc:)?mysql:\/\//i.test(url.trim())
 
 type Target = { host: string; port: number; database?: string; user?: string; password?: string; sslmode: string }
 
@@ -36,13 +29,6 @@ export function parseUrl(url: string): Target {
     else if (key === 'password') t.password = v
   }
   return t
-}
-
-/** The same URL pointing at another database on the same server. */
-export function withDatabase(url: string, db: string): string {
-  const u = new URL(url.trim().replace(/^jdbc:/i, ''))
-  u.pathname = `/${encodeURIComponent(db)}`
-  return u.toString()
 }
 
 /**

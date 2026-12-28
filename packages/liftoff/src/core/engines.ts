@@ -4,19 +4,20 @@
 
 import type { Change } from './changes.ts'
 import type { Project } from './config.ts'
-import type { Conn, EngineName } from './db.ts'
+import { quoteIdent, type Conn, type EngineName } from './db.ts'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import * as lite from './litediff.ts'
 import * as ms from './msdiff.ts'
-import { MySqlConn, quote as myQuote, withDatabase as myWithDatabase } from './mysql.ts'
+import type { MySqlConn } from './mysql.ts'
+import { msQuote as quote, msWithDatabase, myQuote, myWithDatabase, pgWithDatabase } from './names.ts'
 import * as my from './mysqldiff.ts'
 import type { OracleConn } from './oracle.ts'
 import * as ora from './oradiff.ts'
 import * as pgd from './pgdiff.ts'
 import { withDatabase as liteWithDatabase, type SqliteConn } from './sqlite.ts'
-import { PgConn, quoteIdent, withDatabase as pgWithDatabase } from './postgres.ts'
-import { SqlServerConn, quote, withDatabase as msWithDatabase } from './sqlserver.ts'
+import type { PgConn } from './postgres.ts'
+import type { SqlServerConn } from './sqlserver.ts'
 
 /** A schema as an engine reads it; every engine's model lists what it does not compare. */
 export type Model = { not_compared: [string, number][] }

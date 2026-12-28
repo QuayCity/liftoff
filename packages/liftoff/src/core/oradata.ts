@@ -1,6 +1,7 @@
 // Data compare on Oracle: the queries that count, hash and read rows (see datacompare.ts).
 
-import { clob, lit as oraLit, quote as oraQuote, type OracleConn } from './oracle.ts'
+import { oraLit, oraQuote } from './names.ts'
+import type { OracleConn } from './oracle.ts'
 import { HEAP_READ, filtered, keyId, toPairs, type DataColumn, type DataTable, type Dialect } from './datadialect.ts'
 
 /** Oracle: values as text, by type. LOBs, LONG, XML and object columns are not compared (see oraTables). */
@@ -60,7 +61,7 @@ export const ora: Dialect = {
   async pairs(c, t, mask, buckets) {
     const select = `SELECT ${[...t.key.map((k) => oraText(t.columns.find((c) => c.name === k)!)), `TO_CHAR(${oraRowHash(t)}, 'TM9')`].join(', ')} FROM ${oraFrom(t)}`
     if (!buckets) return toPairs(t, await (c as OracleConn).query(select))
-    return toPairs(t, await (c as OracleConn).query(`${select} WHERE BITAND(${oraKeyHash(t)}, :1) IN (SELECT n FROM JSON_TABLE(:2, '$[*]' COLUMNS (n NUMBER PATH '$')))`, [mask, clob(JSON.stringify(buckets))]))
+    return toPairs(t, await (c as OracleConn).query(`${select} WHERE BITAND(${oraKeyHash(t)}, :1) IN (SELECT n FROM JSON_TABLE(:2, '$[*]' COLUMNS (n NUMBER PATH '$')))`, [mask, (c as OracleConn).clob(JSON.stringify(buckets))]))
   },
   async rows(c, t, keys) {
     const out = new Map<string, (string | null)[]>()
@@ -71,7 +72,7 @@ export const ora: Dialect = {
           `SELECT TO_CHAR(x.liftoff_h, 'TM9'), ${t.columns.map((col) => oraText(col, 'x')).join(', ')} FROM (SELECT ${oraRowHash(t)} liftoff_h, t.* FROM ${oraFrom(t)}) x
             WHERE x.liftoff_h IN (SELECT TO_NUMBER(n) FROM JSON_TABLE(:1, '$[*]' COLUMNS (n VARCHAR2(40) PATH '$')))`,
           // As text: 60-bit hashes do not fit a JavaScript number.
-          [clob(JSON.stringify(hashes))],
+          [(c as OracleConn).clob(JSON.stringify(hashes))],
         )
         for (const r of rows) out.set(keyId([String(r[0])]), r.slice(1).map((v) => (v === null ? null : String(v))))
       }
@@ -84,7 +85,7 @@ export const ora: Dialect = {
       const withCols = keyCols.map((_, j) => `k${j} VARCHAR2(4000) PATH '$[${j}]'`).join(', ')
       const rows = await (c as OracleConn).query(
         `SELECT ${keyCols.map((col) => oraText(col)).join(', ')}, ${t.columns.map((col) => oraText(col)).join(', ')} FROM ${oraFrom(t)} JOIN JSON_TABLE(:1, '$[*]' COLUMNS (${withCols})) v ON ${on}`,
-        [clob(JSON.stringify(keys.slice(i, i + 5000)))],
+        [(c as OracleConn).clob(JSON.stringify(keys.slice(i, i + 5000)))],
       )
       for (const r of rows) out.set(keyId(r.slice(0, t.key.length).map(String)), r.slice(t.key.length).map((v) => (v === null ? null : String(v))))
     }

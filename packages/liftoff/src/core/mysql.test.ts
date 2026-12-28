@@ -3,7 +3,8 @@ import { test } from 'node:test'
 import { buildUrl, emptyFields, splitUrl } from './connection.ts'
 import { engineForUrl } from './db.ts'
 import { mysqlNeedsNoTransaction } from './migration.ts'
-import { parseUrl, splitScript, withDatabase } from './mysql.ts'
+import { parseUrl, splitScript } from './mysql.ts'
+import { myWithDatabase as withDatabase } from './names.ts'
 import { normalizeView, parseTable } from './mysqldiff.ts'
 
 test('MySQL URLs: parts, another database, the engine they name', () => {
