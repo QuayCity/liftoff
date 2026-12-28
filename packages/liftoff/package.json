@@ -28,7 +28,7 @@
   "dependencies": {
     "@azure/identity": "^4.14.1",
     "mysql2": "^3.27.0",
-    "oracledb": "^26.1.0",
+    "oracledb": "^26.2.0",
     "pg": "^8.23.1",
     "smol-toml": "^1.9.1",
     "tedious": "^20.6.0"
