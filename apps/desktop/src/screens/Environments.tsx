@@ -9,6 +9,7 @@ import { ConfirmDestructive, Dialog, useToast } from '../ui/overlays'
 import { Tabs } from 'radix-ui'
 import { Checks } from './Checks'
 import { ConnectionDialog } from './ConnectionDialog'
+import { MoveDatabases } from './Move'
 
 type EnvStatus = { info?: MigrationInfo[]; error?: string; loading: boolean }
 const roleLabel = { dev: 'Dev', scratch: 'Scratch', test: 'Test', prod: 'Prod' } as const
@@ -243,6 +244,12 @@ export function Environments({ project, onProject }: { project: Project; onProje
 
   return (
     <div className="flex flex-col gap-6 p-6">
+      {project.moving && (
+        <section aria-label={`Moved from ${project.moving.name}`} className="rounded-lg border border-border bg-surface p-5">
+          <h2 className="mb-2 text-lg">Moved from {project.moving.name}</h2>
+          <MoveDatabases project={project} onDone={onProject} />
+        </section>
+      )}
       {!project.has_scripts && envs.length > 0 && <AdoptPrompt envs={envs} busy={running !== null} onAdopt={adoptDb} />}
       <div className="flex gap-4 overflow-x-auto pb-1">
         {envs.map((e, i) => (

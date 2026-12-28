@@ -9,7 +9,6 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import type { CompareResult } from '../compareView'
 import type { DataComparePanel } from '../dataCompare'
-import type { ConvertReport } from '../flywayImport'
 import type { MigrateResult, ModelChange } from '../model'
 import type { SettingsPanel } from '../settingsPanel'
 
@@ -93,19 +92,6 @@ export async function run(): Promise<void> {
   fs.rmSync(bad.fsPath)
   assert.equal(await vscode.commands.executeCommand('liftoff.model.check'), true)
   assert.equal(vscode.languages.getDiagnostics(bad).length, 0)
-  // Import a Flyway project: the wizard's answers given, so nothing is asked.
-  const flywayDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lo-flyway-'))
-  fs.writeFileSync(
-    path.join(flywayDir, 'flyway.toml'),
-    '[environments.development]\nurl = "jdbc:postgresql://db/dev"\n\n[environments.live]\nurl = "jdbc:postgresql://db/live"\n\n[flyway]\nlocations = ["filesystem:sql"]\n',
-  )
-  const imported = await vscode.commands.executeCommand<ConvertReport>('liftoff.importFlyway', { folder: flywayDir, include: ['live'], roles: { live: 'prod' }, name: 'legacy', history: [] })
-  assert.deepEqual(imported?.environments, ['live'])
-  const toml = fs.readFileSync(path.join(flywayDir, 'liftoff.toml'), 'utf8')
-  assert.match(toml, /name = "legacy"/)
-  assert.match(toml, /\[environments\.live\][^[]*role = "prod"/)
-  assert.ok(fs.existsSync(path.join(flywayDir, 'flyway.toml')), 'the Flyway file stays')
-
   // Settings: add an environment (with a password) and remove it again; the sidebar follows.
   const panel = await vscode.commands.executeCommand<SettingsPanel>('liftoff.settings')
   assert.ok(panel, 'the settings open')
@@ -120,6 +106,13 @@ export async function run(): Promise<void> {
   // A new project in an empty folder (outside the workspace, so nothing else opens): empty, and the sample.
   const blank = fs.mkdtempSync(path.join(os.tmpdir(), 'lo-new-'))
   assert.equal(await vscode.commands.executeCommand('liftoff.newProject', { folder: blank, engine: 'sqlserver', sample: false, name: 'billing' }), path.join(blank, 'liftoff.toml'))
+  // A folder that something else uses: nothing is made until that is accepted.
+  const used = fs.mkdtempSync(path.join(os.tmpdir(), 'lo-new-'))
+  fs.writeFileSync(path.join(used, 'package.json'), '{}')
+  const answers = { folder: used, engine: 'sqlserver', sample: false, name: 'billing' }
+  assert.equal(await vscode.commands.executeCommand('liftoff.newProject', answers), undefined)
+  assert.ok(!fs.existsSync(path.join(used, 'liftoff.toml')))
+  assert.equal(await vscode.commands.executeCommand('liftoff.newProject', { ...answers, useFolder: true }), path.join(used, 'liftoff.toml'))
   assert.match(fs.readFileSync(path.join(blank, 'liftoff.toml'), 'utf8'), /name = "billing"[^]*engine = "sqlserver"/)
   const sampleDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lo-new-'))
   await vscode.commands.executeCommand('liftoff.newProject', { folder: sampleDir, engine: 'sqlserver', sample: true, name: 'try-it' })
@@ -212,7 +205,17 @@ export async function run(): Promise<void> {
   await until('the panel to open the project through ui-host', () => ui!.answered.find((a) => a.name === 'project_open' && a.ok), 30000)
   await until('the Environments screen to ask for the migrations', () => ui!.answered.find((a) => a.name === 'migrations_info'), 30000)
   assert.equal(await vscode.commands.executeCommand<UiPanel>('liftoff.open'), ui, 'one panel per window')
+
+  // Move from another tool: the wizard opens in the panel that is there, and reads the folder.
+  const flywayDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lo-flyway-'))
+  fs.writeFileSync(path.join(flywayDir, 'flyway.toml'), '[environments.live]\nurl = "jdbc:postgresql://db/live"\n')
+  assert.equal(await vscode.commands.executeCommand<UiPanel>('liftoff.move', flywayDir), ui)
+  await until('the wizard to look in the folder', () => ui!.answered.find((a) => a.name === 'move_recognise' && a.ok), 30000)
+  // And as the first thing a new panel shows.
   ui!.panel.dispose()
+  const wizard = await vscode.commands.executeCommand<UiPanel>('liftoff.move', flywayDir)
+  await until('the wizard in a new panel', () => wizard!.answered.find((a) => a.name === 'move_recognise' && a.ok), 30000)
+  wizard!.panel.dispose()
 
   fs.writeFileSync(path.join(workspace, '.suite-passed'), '')
   console.log('liftoff suite: all checks passed')

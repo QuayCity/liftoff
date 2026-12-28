@@ -49,9 +49,9 @@ export class SettingsPanel {
     if (!lo.projectDir) {
       const choice = await vscode.window.showWarningMessage(
         'There is no LiftOff project in this workspace yet.',
-        ...(lo.flywayDirs.length ? ['Import Flyway Project'] : []),
+        ...(lo.otherTools.length ? ['Move from Another Tool'] : []),
       )
-      if (choice) void vscode.commands.executeCommand('liftoff.importFlyway')
+      if (choice) void vscode.commands.executeCommand('liftoff.move')
       return undefined
     }
     if (SettingsPanel.current) {

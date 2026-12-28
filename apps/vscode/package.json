@@ -39,7 +39,10 @@
   "activationEvents": [
     "workspaceContains:**/liftoff.toml",
     "workspaceContains:**/flyway.toml",
-    "workspaceContains:**/flyway.conf"
+    "workspaceContains:**/flyway.conf",
+    "workspaceContains:**/liquibase.properties",
+    "workspaceContains:**/atlas.hcl",
+    "workspaceContains:**/alembic.ini"
   ],
   "contributes": {
     "viewsContainers": {
@@ -71,13 +74,13 @@
     "viewsWelcome": [
       {
         "view": "liftoff.environments",
-        "when": "liftoff.flywayProject",
-        "contents": "This folder has a Flyway project. Import it to use it with LiftOff: a few questions, and your Flyway files stay as they are.\n[Import Flyway Project](command:liftoff.importFlyway)\nOr start fresh: [Create LiftOff Project](command:liftoff.newProject)"
+        "when": "liftoff.otherTool",
+        "contents": "This workspace has a project of another migration tool. LiftOff can take it over, step by step: you see what will happen first, and the old project stays as it is.\n[Move to LiftOff](command:liftoff.move)\nOr start fresh: [Create LiftOff Project](command:liftoff.newProject)"
       },
       {
         "view": "liftoff.environments",
-        "when": "!liftoff.flywayProject",
-        "contents": "There is no LiftOff project in this workspace yet.\n[Create LiftOff Project](command:liftoff.newProject)\nComing from Flyway? [Import Flyway Project](command:liftoff.importFlyway)"
+        "when": "!liftoff.otherTool",
+        "contents": "There is no LiftOff project in this workspace yet.\n[Create LiftOff Project](command:liftoff.newProject)\nComing from another migration tool? [Move to LiftOff](command:liftoff.move)"
       },
       {
         "view": "liftoff.model",
@@ -179,8 +182,8 @@
         "category": "LiftOff"
       },
       {
-        "command": "liftoff.importFlyway",
-        "title": "Import Flyway Project",
+        "command": "liftoff.move",
+        "title": "Move from Another Tool",
         "category": "LiftOff"
       },
       {

@@ -21,6 +21,8 @@ export const engineOfUrl = (url: string): Engine =>
 export type ProjectSettings = { name: string; engine: string; migrations: string; schemas: string[]; history_table: string; filters: Filter[]; lock: LockMode }
 export type Project = {
   root: string; name: string; engine: string; schemas: string[]; migrations: string; history_table: string; filters: Filter[]; lock: LockMode; environments: EnvView[]
+  /** taken over from another tool, with databases that may not be recorded yet */
+  moving?: { tool: string; name: string } | null
   /** any versioned or baseline script yet (without: an existing database can be adopted) */
   has_scripts: boolean
   /** e.g. the numbering nearing 9999 */
@@ -97,7 +99,26 @@ export type CheckReport = { undo?: UndoReport | null; environment: string; appli
 export type Comparison = { changes: Change[]; not_compared: string[] }
 export type LogEvent = { level: 'info' | 'warn'; message: string }
 export type ScriptView = { kind: 'versioned' | 'repeatable' | 'undo' | 'baseline'; version: string | null; description: string; file_name: string; sql: string }
-export type ConvertReport = { source: string; written: string; environments: string[]; migrations: string; schemas: string[]; flyway_table: string; not_converted: string[]; notes: string[] }
+/** The folder for a new project. ok: free. warn: used, needs a yes. stop: not possible */
+export type FolderCheck = { path: string; state: 'ok' | 'warn' | 'stop'; exists: boolean; git: boolean; findings: { kind: string; message: string; files: string[] }[]; suggestion: string | null }
+export type ToolInfo = { id: string; name: string; keep: boolean; why: string | null }
+export type RecognisedTool = { tool: string; name: string; files: string[]; count: number }
+/** `old`: the connection in the old settings it comes from, whose password is used when none is typed */
+export type MoveEnv = { name: string; url: string; user: string | null; password: string | null; role: Role; old: string | null }
+export type MoveStart = { env: string; name: string; sql: string }
+export type MoveInput = {
+  tool: string; from: string; to: string; name: string; engine: Engine | null; environments: MoveEnv[]
+  contexts: Record<string, string[]>; variables: Record<string, string>; table: string | null; changelog: string | null
+  /** a new start: the script with what a database has now */
+  start: MoveStart | null
+}
+export type OldProject = {
+  tool: string; keep: boolean; engine?: Engine; table?: string; scripts: { name: string; from: string; before: string; sql: string; undo?: string }[]
+  not_carried: { what: string; why: string }[]; notes: string[]; changelogs: string[]; contexts: string[]; variables: string[]
+  connections: { name: string; url: string; user: string | null; role: Role; has_password: boolean }[]
+}
+export type MoveProof = { environment: string; recorded: string[]; waiting: string[]; skipped: string[]; unknown: string[]; edited: string[]; differences: Change[] }
+export type MoveState = { name: string; role: Role; recorded: boolean; error: string | null }
 export type HistoryImport = { environment: string; imported: number; skipped: string[]; edited: string[]; attention: string[] }
 export type GitStatus = { branch: string | null; upstream: string | null; ahead: number; behind: number; files: { path: string; change: string }[] }
 export type ModelChange = { path: string; object_type: string; kind: 'added' | 'changed' | 'removed'; before: string | null; after: string | null }
@@ -125,6 +146,9 @@ type Bridge = {
   host?: 'vscode'
   /** VS Code: the workspace's project folders, opened as tabs on start */
   projects?: string[]
+  /** VS Code: open the wizard that moves a project from another tool */
+  move?: { from?: string } | null
+  onMove?(cb: (m: { from?: string }) => void): () => void
   /** VS Code: the editor's colour theme, and its changes */
   theme?(): 'light' | 'dark'
   onTheme?(cb: (theme: 'light' | 'dark') => void): () => void
@@ -147,6 +171,9 @@ export const inDesktop = bridge !== undefined
 export const inVsCode = bridge?.host === 'vscode'
 /** VS Code: the workspace's project folders, to open on start. */
 export const hostProjects = bridge?.projects
+/** VS Code's command to move a project from another tool, at the start and later. */
+export const hostMove = bridge?.move ?? null
+export const onHostMove = (cb: (m: { from?: string }) => void): (() => void) => bridge?.onMove?.(cb) ?? (() => {})
 /** A yes/no question: the window's confirm, or VS Code's own dialog in the panel, where confirm is blocked. */
 export const ask = (message: string): Promise<boolean> => (bridge?.confirm ? bridge.confirm(message) : Promise.resolve(window.confirm(message)))
 
@@ -256,7 +283,22 @@ type Api = {
   pickFolder(): Promise<string | null>
   projectInit(path: string, name: string, engine: Engine): Promise<Project>
   projectOpen(path: string): Promise<Project>
-  convertFlyway(path: string): Promise<{ report: ConvertReport; project: Project }>
+  folderCheck(to: string, from?: string): Promise<FolderCheck>
+  moveTools(): Promise<ToolInfo[]>
+  moveRecognise(from: string): Promise<RecognisedTool[]>
+  /** what the old project's files give */
+  moveRead(move: MoveInput): Promise<OldProject>
+  /** the same, with the databases known */
+  movePlan(move: MoveInput): Promise<OldProject>
+  moveTest(move: MoveInput, env: string): Promise<ServerInfo & { objects: number }>
+  /** creates an empty database next to this one */
+  moveScratch(move: MoveInput, env: string): Promise<{ url: string; database: string }>
+  moveStart(move: MoveInput, env: string): Promise<MoveStart>
+  moveProve(move: MoveInput, env: string, erase: boolean): Promise<MoveProof>
+  moveCreate(move: MoveInput, accept: boolean): Promise<Project>
+  moveState(path: string): Promise<MoveState[]>
+  moveRecord(path: string, env: string, accept: boolean): Promise<MoveProof>
+  moveFinish(path: string): Promise<Project>
   historyImport(path: string, env: string, table: string, acceptEdited: boolean): Promise<HistoryImport>
   envSave(path: string, name: string, env: EnvInput, shared: boolean): Promise<Project>
   /** Lists the environments in this order (writes `order` in their files). */
@@ -345,7 +387,19 @@ const real: Api = {
   pickFolder: () => bridge!.pickFolder(),
   projectInit: (path, name, engine) => invoke('project_init', { path, name, engine }),
   projectOpen: (path) => invoke('project_open', { path }),
-  convertFlyway: (path) => invoke('project_convert_flyway', { path }),
+  folderCheck: (to, from) => invoke('folder_check', { to, from }),
+  moveTools: () => invoke('move_tools'),
+  moveRecognise: (from) => invoke('move_recognise', { from }),
+  moveRead: (move) => invoke('move_read', { move }),
+  movePlan: (move) => invoke('move_plan', { move }),
+  moveTest: (move, env) => invoke('move_test', { move, env }),
+  moveScratch: (move, env) => invoke('move_scratch', { move, env }),
+  moveStart: (move, env) => invoke('move_start', { move, env }),
+  moveProve: (move, env, erase) => invoke('move_prove', { move, env, erase }),
+  moveCreate: (move, accept) => invoke('move_create', { move, accept }),
+  moveState: (path) => invoke('move_state', { path }),
+  moveRecord: (path, env, accept) => invoke('move_record', { path, env, accept }),
+  moveFinish: (path) => invoke('move_finish', { path }),
   historyImport: (path, env, table, acceptEdited) => invoke('history_import', { path, env, table, acceptEdited }),
   envSave: (path, name, env, shared) => invoke('env_save', { path, name, env, shared }),
   envOrder: (path, names) => invoke('env_order', { path, names }),
@@ -458,7 +512,8 @@ const fake = {
   gitRejectPush: new URLSearchParams(location.search).has('rejectpush'),
   notGit: new URLSearchParams(location.search).has('nogit'),
 }
-const fakeProject = (): Project => ({ ...fake.project, has_scripts: !new URLSearchParams(location.search).has('noscripts'), notes: new URLSearchParams(location.search).has('nearlimit') ? ['the scripts have reached version 9991; rebaseline with a restart (liftoff rebaseline --restart) so the numbering starts again at 0001'] : [], misnamed: new URLSearchParams(location.search).has('misnamed') ? "not run, as the name is not a migration's: V3_typo.sql. Names look like V0001__add_orders.sql (capital V, two underscores), R__view.sql, U0001__add_orders.sql or after-migrate.sql" : null })
+const fakeMoved = new Set<string>()
+const fakeProject = (): Project => ({ ...fake.project, moving: new URLSearchParams(location.search).has('moving') ? { tool: 'liquibase', name: 'Liquibase' } : null, has_scripts: !new URLSearchParams(location.search).has('noscripts'), notes: new URLSearchParams(location.search).has('nearlimit') ? ['the scripts have reached version 9991; rebaseline with a restart (liftoff rebaseline --restart) so the numbering starts again at 0001'] : [], misnamed: new URLSearchParams(location.search).has('misnamed') ? "not run, as the name is not a migration's: V3_typo.sql. Names look like V0001__add_orders.sql (capital V, two underscores), R__view.sql, U0001__add_orders.sql or after-migrate.sql" : null })
 const fakeSample = (folder: string): Project => ({ ...fakeProject(), root: `${folder}/liftoff-sample`, name: 'shop-sample', environments: [] })
 const fakeInfo = (env: string): MigrationInfo[] => [
   ...fake.scripts.map(([version, description], i): MigrationInfo => {
@@ -512,6 +567,23 @@ const fakeTests: TestCase[] = [
   { kind: 'dotnet', class: 'Shop.Tests.OrderTests', test: 'Saves_an_order', outcome: 'passed', duration_ms: 190, file: 'tests/Shop.Tests/OrderTests.cs', line: 14 },
 ]
 
+const fakeDifference: Change[] = [{ id: 'view:public.totals', object_type: 'view', name: 'public.totals', kind: 'removed', destructive: true, sql: '', steps: [], undo_steps: [], before: null, after: null }]
+const fakeOld = (m: MoveInput): OldProject => {
+  const keep = m.tool === 'liquibase' || m.tool === 'flyway'
+  return {
+    tool: m.tool, keep, ...(keep ? { engine: 'postgresql' as const } : m.engine && { engine: m.engine }), table: keep ? 'databasechangelog' : '__EFMigrationsHistory', changelogs: [], contexts: [], variables: [], notes: [],
+    scripts: !keep ? [] : [
+      { name: 'V0001__create_customers.sql', from: 'db/changelog.sql', before: '--changeset ann:1\nCREATE TABLE customers (id int);\n--rollback DROP TABLE customers;', sql: 'CREATE TABLE customers (id int);\n', undo: 'DROP TABLE customers;\n' },
+      { name: 'V0002__create_orders.sql', from: 'db/changelog.sql', before: '--changeset ann:2\nCREATE TABLE orders (id int);', sql: 'CREATE TABLE orders (id int);\n' },
+    ],
+    not_carried: keep ? [{ what: 'ann:3', why: 'only for oracle' }] : [],
+    connections: !keep ? [] : [
+      { name: 'production', url: 'postgres://db.internal:5432/shop', user: 'deploy', role: 'prod', has_password: true },
+      { name: 'staging', url: 'postgres://staging.internal:5432/shop', user: 'deploy', role: 'test', has_password: true },
+    ],
+  }
+}
+
 const fakeApi: Api = {
   rulesGet: async () => {
     await wait(150)
@@ -561,7 +633,7 @@ const fakeApi: Api = {
         name, role: 'prod', ...(i < 3 && { groups: ['customers'] }), error: i === 2 ? 'could not connect: timed out' : null, version: i === 2 ? null : '0003', pending: i === 1 ? 2 : 0, failed: 0, activity: [], migrations: i === 2 ? [] : fakeInfo('staging'),
       }))
     }
-    if (path.includes('flyway')) throw fail('LIFTOFF_FLYWAY_PROJECT', 'This folder has a Flyway project. Convert its settings to open it in LiftOff.', 2)
+    if (path.includes('flyway')) throw fail('LIFTOFF_OTHER_TOOL', 'This folder has a Flyway project. LiftOff can take it over, in a new folder.', 2)
     return fake.project.environments.filter((e) => e.role !== 'scratch').map((e): EnvironmentOverview => {
       if (e.name === 'production') return { name: e.name, role: e.role, error: "could not connect to 'production': timed out", version: null, pending: 0, failed: 0, activity: [], migrations: [] }
       const migrations = fakeInfo(e.name)
@@ -578,7 +650,7 @@ const fakeApi: Api = {
     { name: 'billing', path: 'C:/old/billing', exists: false },
   ],
   recentForget: async () => {},
-  pickFolder: async () => 'C:/repos/new-project',
+  pickFolder: async () => (preview.has('pick') ? `C:/repos/${preview.get('pick')}` : 'C:/repos/new-project'),
   compareRun: async (p, source, target) => {
     await wait(300)
     const label = (side: string) => (side === 'model' ? 'the schema model' : side === 'migrations' ? 'the migrations' : side.startsWith('snapshot:') ? `snapshot ${side.split(/[\\/]/).pop()}` : side)
@@ -640,16 +712,37 @@ const fakeApi: Api = {
   projectOpen: async (path) => {
     await wait()
     if (path.includes('old')) throw fail('LIFTOFF_CONFIG', `no liftoff.toml in ${path}; run \`liftoff init\` first`, 2)
-    if (path.includes('flyway')) throw fail('LIFTOFF_FLYWAY_PROJECT', 'This folder has a Flyway project. Convert its settings to open it in LiftOff.', 2)
+    if (path.includes('flyway')) throw fail('LIFTOFF_OTHER_TOOL', 'This folder has a Flyway project. LiftOff can take it over, in a new folder.', 2)
     if (path.endsWith('/liftoff-sample')) return fakeSample(path.slice(0, -'/liftoff-sample'.length))
     return fakeProject()
   },
-  convertFlyway: async (path) => {
-    await wait()
-    const report: ConvertReport = { source: `${path}/flyway.toml`, written: `${path}/liftoff.toml`, environments: ['development', 'shadow', 'production'], migrations: 'migrations', schemas: ['public'], flyway_table: 'flyway_schema_history',
-      not_converted: ['placeholders.owner = app: placeholders are not supported; replace them in the scripts', 'callbacks = com.acme.Audit: Java callbacks need a JVM and are not supported; SQL callback files (beforeMigrate.sql, afterMigrate.sql, …) in the migrations folder run as they are'], notes: [] }
-    return { report, project: { ...fakeProject(), root: path, name: 'legacy-flyway' } }
+  folderCheck: async (to) => {
+    const c = { path: to, state: 'ok', exists: true, git: false, findings: [], suggestion: null } as FolderCheck
+    if (to.endsWith('used')) return { ...c, state: 'warn', findings: [{ kind: 'project', message: 'This folder is used by another project: Node.js.', files: ['package.json'] }], suggestion: `${to}/database` }
+    if (to.endsWith('has-liftoff')) return { ...c, state: 'stop', findings: [{ kind: 'liftoff', message: 'This folder already has a LiftOff project. Open that one, or choose another folder.', files: ['liftoff.toml'] }] }
+    return c
   },
+  moveTools: async () => ([['flyway', 'Flyway', true], ['liquibase', 'Liquibase', true], ['efcore', 'EF Core', false], ['none', 'No tool', false]] as const).map(([id, name, keep]) => ({ id, name, keep, why: keep ? null : id === 'none' ? 'there are no scripts to keep' : 'its migrations are C# code, not SQL' })),
+  moveRecognise: async (from) => (from.includes('liquibase') ? [{ tool: 'liquibase', name: 'Liquibase', files: ['liquibase.properties', 'db/changelog.sql'], count: 2 }] : from.includes('flyway') ? [{ tool: 'flyway', name: 'Flyway', files: ['flyway.toml'], count: 1 }] : []),
+  moveRead: async (m) => fakeOld(m),
+  movePlan: async (m) => (await wait(), { ...fakeOld(m), ...(m.start && { scripts: [{ name: m.start.name, from: m.start.env, before: '', sql: m.start.sql }], not_carried: [] }) }),
+  moveTest: async (_m, env) => (await wait(), { version: '16.4', user: 'me', database: env === 'scratch' ? 'shop_scratch' : 'shop', objects: env === 'scratch' ? 0 : 12 }),
+  moveScratch: async () => (await wait(), { url: 'postgres://localhost:5432/shop_scratch', database: 'shop_scratch' }),
+  moveStart: async (_m, env) => (await wait(), { env, name: 'B0001__existing_schema.sql', sql: 'CREATE TABLE customers (\n    id int NOT NULL\n);\n' }),
+  moveProve: async (_m, env) => (await wait(200), { environment: env, recorded: env === 'staging' ? ['V0001__create_customers.sql', 'V0002__create_orders.sql'] : ['V0001__create_customers.sql'], waiting: env === 'staging' ? [] : ['V0002__create_orders.sql'], skipped: [], unknown: [], edited: [], differences: env === 'staging' ? fakeDifference : [] }),
+  moveCreate: async (m) => {
+    await wait()
+    fakeMoved.clear()
+    return { ...fakeProject(), root: m.to, name: m.name, moving: { tool: m.tool, name: 'Liquibase' } }
+  },
+  moveState: async () => fake.project.environments.filter((e) => e.role !== 'scratch' && e.role !== 'dev').map((e) => ({ name: e.name, role: e.role, recorded: fakeMoved.has(e.name), error: null })),
+  moveRecord: async (_p, env, accept) => {
+    await wait(200)
+    if (env === 'staging' && !accept) throw { ...fail('LIFTOFF_BASELINE_DIFFERS', "'staging' has objects that differ from what its scripts build", 12), differences: fakeDifference }
+    fakeMoved.add(env)
+    return { environment: env, recorded: [], waiting: [], skipped: [], unknown: [], edited: [], differences: [] }
+  },
+  moveFinish: async () => ({ ...fakeProject(), moving: null }),
   historyImport: async (_p, env) => {
     await wait(400)
     emit('info', `Imported 4 history row(s) on ${env}; Flyway's table was left as it was`)

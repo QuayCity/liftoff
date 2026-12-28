@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
-import { api, ask, engineAndSchemas, errorText, hostProjects, inDesktop, type Project } from './api'
+import { api, ask, engineAndSchemas, errorText, hostMove, hostProjects, inDesktop, onHostMove, type Project } from './api'
 import { Compare } from './screens/Compare'
 import { Changes } from './screens/Changes'
 import { Environments } from './screens/Environments'
 import { Home } from './screens/Home'
+import { Move } from './screens/Move'
 import { Settings } from './screens/Settings'
 import { Scripts } from './screens/Scripts'
 import { Commit } from './screens/Commit'
@@ -38,9 +39,12 @@ export function App() {
   const [open, setOpen] = useState<Project[]>([])
   /** The project shown, by folder; null shows the start page. */
   const [active, setActive] = useState<string | null>(null)
+  /** The wizard that moves a project from another tool, in place of the start page; `from`: its folder, when known. */
+  const [moving, setMoving] = useState<{ from?: string } | null>(hostMove)
   // Until the saved tabs are open again, show nothing rather than the start page for a moment.
   const [restoring, setRestoring] = useState(() => !params.get('open') && (hostProjects ?? savedTabs().roots).length > 0)
 
+  useEffect(() => onHostMove((m) => { setMoving(m); setActive(null) }), [])
   const show = useCallback((p: Project) => {
     setOpen((o) => (o.some((x) => x.root === p.root) ? o : [...o, p]))
     setActive(p.root)
@@ -82,7 +86,7 @@ export function App() {
     void Promise.allSettled(saved.roots.map((r) => api.projectOpen(r))).then((rs) => {
       const ps = rs.flatMap((r) => (r.status === 'fulfilled' ? [r.value] : []))
       setOpen(ps)
-      setActive(ps.some((p) => p.root === saved.active) ? saved.active : null)
+      setActive(!hostMove && ps.some((p) => p.root === saved.active) ? saved.active : null)
       setRestoring(false)
     })
   }, [show])
@@ -97,12 +101,18 @@ export function App() {
   if (restoring) return null
 
   const tabs = <ProjectTabs projects={open} active={active} onSwitch={setActive} onClose={close} onAdd={() => setActive(null)} onMove={move} />
+  const start = moving
+    ? <Move key={moving.from ?? ''} from={moving.from} onOpen={(p) => { setMoving(null); show(p) }} onClose={() => setMoving(null)} />
+    : <Home onOpen={show} onMove={(from) => setMoving({ from })} />
   return (
     <>
-      {active === null && (open.length === 0 ? <Home onOpen={show} /> : (
-        <div className="flex h-full flex-col">
-          <TitleBar tabs={tabs} buttons={false} />
-          <div className="min-h-0 flex-1 overflow-auto"><Home onOpen={show} /></div>
+      {/* The wizard stays mounted behind another tab: what was typed in it, passwords too, is still there. */}
+      {(active === null || moving) && (open.length === 0 ? start : (
+        <div hidden={active !== null} className="h-full">
+          <div className="flex h-full flex-col">
+            <TitleBar tabs={tabs} buttons={false} />
+            <div className="min-h-0 flex-1 overflow-auto">{start}</div>
+          </div>
         </div>
       ))}
       {open.map((p) => (

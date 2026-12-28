@@ -10,7 +10,6 @@ import { UiPanel } from './uiPanel'
 import { findBinary, LiftoffError, runCli } from './cli'
 import { registerCompare, type CompareView } from './compareView'
 import { registerDataCompare } from './dataCompare'
-import { importFlyway, type ImportAnswers } from './flywayImport'
 import { newProject, type NewProjectAnswers } from './newProject'
 import { registerSchemaModel, type SchemaModelView } from './modelView'
 import { checkRules, Rules } from './rules'
@@ -96,8 +95,8 @@ export class Liftoff implements vscode.TreeDataProvider<Item> {
   tests: TestsView | undefined
   /** the rules on the scripts, as Problems (rules.ts) */
   rules: Rules | undefined
-  /** folders with a Flyway config and no liftoff.toml, for the import */
-  flywayDirs: string[] = []
+  /** folders with the settings of another migration tool, when there is no liftoff.toml */
+  otherTools: string[] = []
   /** what `info` last returned per environment; only environments someone opened are loaded */
   private readonly infos = new Map<string, MigrationInfo[]>()
   private readonly problems = new Map<string, Problem[]>()
@@ -115,7 +114,7 @@ export class Liftoff implements vscode.TreeDataProvider<Item> {
     return this.runIn<T>(this.projectDir, args, environment, input)
   }
 
-  /** The same, in any folder (the Flyway import runs before there is a liftoff.toml). */
+  /** The same, in any folder (New Project runs before there is a liftoff.toml). */
   runIn<T>(dir: string, args: string[], environment?: string, input?: string): Promise<T> {
     this.log.appendLine(`> liftoff ${environment ? `--environment ${environment} ` : ''}${args.join(' ')}`)
     return runCli<T>(this.binary(), args, { projectDir: dir, environment, input, onLog: (l) => this.log.appendLine(l) })
@@ -128,10 +127,10 @@ export class Liftoff implements vscode.TreeDataProvider<Item> {
     this.diagnostics.clear()
     const found = await vscode.workspace.findFiles('**/liftoff.toml', '**/node_modules/**', 1)
     this.projectDir = found[0] ? path.dirname(found[0].fsPath) : undefined
-    // No LiftOff project but a Flyway one: the sidebar offers to import it.
-    const flyway = this.projectDir ? [] : await vscode.workspace.findFiles('{**/flyway.toml,**/flyway.conf}', '**/node_modules/**', 10)
-    this.flywayDirs = [...new Set(flyway.map((f) => flywayProjectDir(f.fsPath)))]
-    void vscode.commands.executeCommand('setContext', 'liftoff.flywayProject', this.flywayDirs.length > 0)
+    // No LiftOff project but one of another tool: the sidebar offers to move it.
+    const other = this.projectDir ? [] : await vscode.workspace.findFiles('{**/flyway.toml,**/flyway.conf,**/liquibase.properties,**/atlas.hcl,**/alembic.ini}', '**/node_modules/**', 10)
+    this.otherTools = [...new Set(other.map((f) => projectDirOf(f.fsPath)))]
+    void vscode.commands.executeCommand('setContext', 'liftoff.otherTool', this.otherTools.length > 0)
     this.project = undefined
     if (this.projectDir) {
       try {
@@ -229,8 +228,8 @@ export class Liftoff implements vscode.TreeDataProvider<Item> {
   }
 }
 
-/** The project folder of a Flyway config file: its folder, or the one above for `conf/flyway.*`. */
-function flywayProjectDir(file: string): string {
+/** The project folder of a settings file: its folder, or the one above for `conf/…`. */
+function projectDirOf(file: string): string {
   const dir = path.dirname(file)
   return path.basename(dir) === 'conf' ? path.dirname(dir) : dir
 }
@@ -512,7 +511,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<Liftof
     vscode.commands.registerCommand('liftoff.showLog', () => lo.log.show()),
     // The desktop app's screens in a panel: everything LiftOff does, without leaving VS Code.
     vscode.commands.registerCommand('liftoff.open', () => UiPanel.show(context.extensionUri, () => lo.binary(), lo.log)),
-    vscode.commands.registerCommand('liftoff.importFlyway', (answers?: ImportAnswers) => importFlyway(lo, answers)),
+    // The wizard in that panel, with the old project's folder filled in when there is one.
+    vscode.commands.registerCommand('liftoff.move', (from?: string) =>
+      UiPanel.show(context.extensionUri, () => lo.binary(), lo.log, { from: typeof from === 'string' ? from : lo.otherTools.length === 1 ? lo.otherTools[0] : undefined })),
     vscode.commands.registerCommand('liftoff.rebaseline', (answers?: { description: string; archive?: string; restart?: boolean }) => rebaselineProject(lo, answers)),
     vscode.commands.registerCommand('liftoff.adopt', (item?: EnvironmentItem) => adoptDatabase(lo, item?.env)),
     vscode.commands.registerCommand('liftoff.newProject', (answers?: NewProjectAnswers) => newProject(lo, answers)),

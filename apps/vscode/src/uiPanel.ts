@@ -27,9 +27,10 @@ export class UiPanel {
   readonly answered: { name: string; ok: boolean }[] = []
   private readonly disposables: vscode.Disposable[] = []
 
-  /** Shows the panel (one for the window), opening the workspace's projects. */
-  static async show(extensionUri: vscode.Uri, binary: () => string, log: vscode.OutputChannel): Promise<UiPanel> {
+  /** Shows the panel (one for the window), opening the workspace's projects; `move`: at the wizard that moves a project from another tool. */
+  static async show(extensionUri: vscode.Uri, binary: () => string, log: vscode.OutputChannel, move?: { from?: string }): Promise<UiPanel> {
     if (UiPanel.current) {
+      if (move) void UiPanel.current.panel.webview.postMessage({ type: 'move', move })
       UiPanel.current.panel.reveal()
       return UiPanel.current
     }
@@ -43,7 +44,7 @@ export class UiPanel {
       localResourceRoots: [ui],
     })
     panel.iconPath = vscode.Uri.joinPath(extensionUri, 'media', 'liftoff.svg')
-    UiPanel.current = new UiPanel(panel, ui, projects, binary, log)
+    UiPanel.current = new UiPanel(panel, ui, projects, binary, log, move)
     return UiPanel.current
   }
 
@@ -53,8 +54,9 @@ export class UiPanel {
     projects: string[],
     private readonly binary: () => string,
     private readonly log: vscode.OutputChannel,
+    move?: { from?: string },
   ) {
-    panel.webview.html = page(panel.webview, ui, projects)
+    panel.webview.html = page(panel.webview, ui, projects, move)
     panel.webview.onDidReceiveMessage((m: FromPage) => void this.receive(m), null, this.disposables)
     vscode.window.onDidChangeActiveColorTheme((t) => void panel.webview.postMessage({ type: 'theme', theme: themeOf(t.kind) }), null, this.disposables)
     panel.onDidDispose(() => this.dispose(), null, this.disposables)
@@ -124,12 +126,15 @@ export class UiPanel {
   }
 }
 
+/** A value in the page's script: a folder's name must not be able to end the script. */
+const inScript = (v: unknown) => JSON.stringify(v).replace(/</g, '\\u003c')
+
 /**
  * The desktop UI's index.html with VS Code's rules: a base for its relative asset paths, a content
  * security policy for the webview, and the bridge the screens call (window.liftoff), which turns
  * each call into a message to the extension and its reply back into a promise.
  */
-function page(webview: vscode.Webview, ui: vscode.Uri, projects: string[]): string {
+function page(webview: vscode.Webview, ui: vscode.Uri, projects: string[], move?: { from?: string }): string {
   const nonce = crypto.randomBytes(16).toString('base64')
   const html = fs.readFileSync(vscode.Uri.joinPath(ui, 'index.html').fsPath, 'utf8')
   const csp =
@@ -143,6 +148,7 @@ function page(webview: vscode.Webview, ui: vscode.Uri, projects: string[]): stri
   const waiting = new Map()
   const logs = new Set()
   const themes = new Set()
+  const moves = new Set()
   let theme = ${JSON.stringify(theme)}
   const call = (message) => new Promise((resolve) => {
     const id = ++next
@@ -155,14 +161,19 @@ function page(webview: vscode.Webview, ui: vscode.Uri, projects: string[]): stri
       waiting.get(m.id)?.(m.value)
       waiting.delete(m.id)
     } else if (m.type === 'log') for (const cb of logs) cb(m.log)
-    else if (m.type === 'theme') {
+    else if (m.type === 'move') {
+      window.liftoff.move = m.move
+      for (const cb of moves) cb(m.move)
+    } else if (m.type === 'theme') {
       theme = m.theme
       for (const cb of themes) cb(theme)
     }
   })
   window.liftoff = {
     host: 'vscode',
-    projects: ${JSON.stringify(projects)},
+    projects: ${inScript(projects)},
+    move: ${inScript(move ?? null)},
+    onMove: (cb) => (moves.add(cb), () => moves.delete(cb)),
     theme: () => theme,
     onTheme: (cb) => (themes.add(cb), () => themes.delete(cb)),
     invoke: (name, args) => call({ type: 'invoke', name, args }),
