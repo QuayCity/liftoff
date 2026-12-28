@@ -19,6 +19,9 @@ environment that does not have the role `scratch`.
 | [utPLSQL](#utplsql) | Oracle | installed on the server |
 | [.NET](#net) (xUnit, NUnit, MSTest) | all | the .NET SDK |
 
+**[Setting up unit tests, step by step](tests-setup.md)** has a complete example for each kind: what to
+install, the settings, the files and what you should see. This page has the details.
+
 LiftOff sees which kind a file is by what is in it, and one project can mix them. To start:
 
 ```sh
@@ -176,6 +179,8 @@ make the check required on the pull request.
   jump to the line that failed.
 
 ## Settings
+
+Both are optional; `tsqlt` is needed for tSQLt tests. The other kinds have no settings of their own.
 
 ```toml
 [test]

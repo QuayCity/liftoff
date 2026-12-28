@@ -350,7 +350,8 @@ left alone.
 
 ## Unit tests
 
-The folder with the tests, and the install script of tSQLt: `[test]`. See [Unit tests](tests.md#settings).
+The folder with the tests, and the install script of tSQLt: `[test]`. See [Unit tests](tests.md#settings),
+and [the setup of each kind](tests-setup.md).
 
 ## Rules
 
