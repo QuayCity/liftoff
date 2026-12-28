@@ -15,6 +15,7 @@ that fits your situation.
 | --- | --- | --- | --- |
 | **A new database**: nothing exists yet | [tutorial 1](tutorials/01-new-project-cli.md) | [tutorial 2](tutorials/02-new-project-desktop.md) | [tutorial 3](tutorials/03-new-project-vscode.md) |
 | **An existing database**: it has tables, but no migration scripts | [tutorial 4](tutorials/04-existing-database-cli.md) | [tutorial 5](tutorials/05-existing-database-desktop.md) | [tutorial 6](tutorials/06-existing-database-vscode.md) |
+| **A project of another tool**: Liquibase, Atlas, DbUp and others | [guide](guide/moving.md) | | |
 | **A Flyway project** | [tutorial 7](tutorials/07-from-flyway.md) | | |
 
 ## User guide
@@ -33,6 +34,7 @@ that fits your situation.
 | [The schema model](guide/schema-model.md) | one file per object, pulling changes, generating from the model, the pull-request check |
 | [Compare](guide/compare.md) | schema compare between any two sides; data compare, keyed tables and heaps |
 | [Teams, branches and pipelines](guide/teams-and-pipelines.md) | numbering across branches, `renumber`, `liftoff ci` (GitHub Actions, Azure DevOps), `squash`, `rebaseline` |
+| [Moving from another tool](guide/moving.md) | Liquibase, Atlas, DbUp, golang-migrate, dbmate, EF Core, Alembic, SSDT, pgroll and Bytebase: a new start or keeping the scripts |
 | [Moving from Flyway](guide/flyway.md) | converting the settings, keeping the scripts, the history |
 | [The desktop app](guide/desktop-app.md) | every screen, including the Overview of every environment and project |
 | [The VS Code extension](guide/vscode.md) | the LiftOff panel (the desktop app in an editor tab), views, commands and settings |

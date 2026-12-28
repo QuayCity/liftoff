@@ -103,3 +103,6 @@ the pipeline that is allowed to. It is checked against `B0001` and recorded.
 
 If the database was managed by Flyway, convert the project instead of adopting: the scripts and
 their history carry over. See [Moving from Flyway](flyway.md).
+
+For Liquibase, Atlas, DbUp, EF Core and others, see [Moving from another tool](moving.md): which table
+to filter out, and how to keep the old scripts if you want to.
