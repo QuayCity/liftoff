@@ -11,7 +11,8 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 import { Config, init, saveEnvironment, saveRules, type Environment, type Role } from '../src/core/config.ts'
-import { open } from '../src/core/db.ts'
+import { dialect, engineForUrl, open, withConn } from '../src/core/db.ts'
+import * as flyway from '../src/core/flyway.ts'
 import { MigrationError } from '../src/core/errors.ts'
 import * as checks from '../src/core/checks.ts'
 import * as diff from '../src/core/diff.ts'
@@ -327,4 +328,24 @@ GRANT CREATE SESSION, CREATE TABLE, CREATE VIEW, CREATE SEQUENCE, CREATE PROCEDU
   } finally {
     await a.close() // an open connection keeps the test run from ending
   }
+}
+
+/** Flyway's own history table on any engine: imported once, with its dates and names, and nothing runs again. Both databases start empty. */
+export async function flywayHistory(p: ReturnType<typeof project>): Promise<void> {
+  const cfg = p.cfg()
+  p.write('V1__a.sql', 'create table fw_a (id int);\n')
+  p.write('V2__b.sql', 'create table fw_b (id int);\n')
+  const old = 'flyway_schema_history'
+  const fw = new Config(cfg.root, { ...cfg.project, history_table: old, filters: [] }, cfg.environments)
+  await runner.migrate(fw, 'test', { target: '1' })
+  const q = dialect[engineForUrl(cfg.env('test').url).name].quote
+  await sql(cfg, 'test', `UPDATE ${q(old)} SET installed_by = 'O''Brien'`)
+  const read = (table: string) => withConn('test', cfg.env('test'), (c) => c.readHistory(cfg.historySchema(), table))
+  const before = await read(old)
+  const r = await flyway.importHistory(cfg, 'test', old, false)
+  assert.equal(r.imported, before.length)
+  assert.deepEqual(await read(cfg.project.history_table), before, 'the same rows, dates and names')
+  assert.deepEqual(await read(old), before, "Flyway's table stays as it was")
+  assert.deepEqual((await runner.migrate(cfg, 'test')).applied.map((a) => a.script), ['V2__b.sql'])
+  await assert.rejects(flyway.importHistory(cfg, 'test', old, false), /only runs once/)
 }

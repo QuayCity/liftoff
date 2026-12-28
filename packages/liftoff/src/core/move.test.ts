@@ -106,6 +106,9 @@ test('stops: a dirty database, a scratch database that is in use or is the datab
   await assert.rejects(prove(at([env('a', clean), env('scratch', used, 'scratch')]).cfg, 'a', { keepScratch: true }), /mine|has objects|not empty/)
   assert.equal((await rows(used, 'select count(*) from mine'))[0][0], 0, 'and it is not erased')
   await assert.rejects(prove(at([env('a', clean), env('scratch', clean, 'scratch')]).cfg, 'a', {}), /same database/)
+  // The same file, written another way.
+  const again = clean.replace('/shop.db', '/../') + path.basename(path.dirname(clean)) + '/shop.db'
+  await assert.rejects(prove(at([env('a', clean), env('scratch', again, 'scratch')]).cfg, 'a', {}), /same database/)
   assert.equal((await rows(clean, 'select count(*) from customers'))[0][0], 0)
   const never = await database(CUSTOMERS)
   await assert.rejects(prove(at([env('a', never), env('scratch', await database(''), 'scratch')]).cfg, 'a', {}), /schema_migrations/)

@@ -16,6 +16,7 @@ import { dialect, engineForUrl, withConn, type Conn, type HistoryRow } from './d
 import { capture, diffSchemas, modelOf, rebuildScratch, scratchEnv } from './diff.ts'
 import { BaselineDiffersError, configError, LiftoffError, validateError } from './errors.ts'
 import { translateRows } from './flyway.ts'
+import type { SqliteConn } from './sqlite.ts'
 import { checkFolder, MOVE_FILE } from './folder.ts'
 import { scan, type Script } from './migration.ts'
 import { matchDbUp, type Connection, type OldProject } from './oldtools.ts'
@@ -225,7 +226,7 @@ async function identity(c: Conn, env: Environment): Promise<string> {
   }
   const q = ask[c.engine]
   if (q) return (await c.query(q))[0].join('\n')
-  const file = (await c.serverInfo()).database
+  const { file } = c as SqliteConn
   try {
     return fs.realpathSync.native(file)
   } catch {

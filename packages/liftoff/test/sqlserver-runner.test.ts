@@ -7,7 +7,7 @@ import { saveProject } from '../src/core/config.ts'
 import { LiftoffError, MigrationError } from '../src/core/errors.ts'
 import * as runner from '../src/core/runner.ts'
 import { SqlServerConn } from '../src/core/sqlserver.ts'
-import { batches, sizes, killedRun, limitsAndConditions, lostConnection, referenceRows, project, sql, succeeds, msDatabases } from './helpers.ts'
+import { batches, sizes, killedRun, limitsAndConditions, lostConnection, referenceRows, project, sql, succeeds, msDatabases, flywayHistory } from './helpers.ts'
 
 const base = process.env.LIFTOFF_TEST_MSSQL
 
@@ -202,4 +202,9 @@ test('SQL Server: rules know how big a table is', { skip: !base && 'set LIFTOFF_
 test('SQL Server: a data change in batches', { skip: !base && 'set LIFTOFF_TEST_MSSQL' }, async () => {
   await msDatabases(base!, ['lost_test'])
   await batches(project('sqlserver', [['test', `${base};databaseName=lost_test`, 'test']]), (set, where) => `update top (10) j set ${set} from dbo.jobs as j where ${where}`, 'delete top (10) from jobs where id >= 0')
+})
+
+test('SQL Server: Flyway history', { skip: !base && 'set LIFTOFF_TEST_MSSQL' }, async () => {
+  await msDatabases(base!, ['shop_fw'])
+  await flywayHistory(project('sqlserver', [['test', `${base};databaseName=shop_fw`, 'test']]))
 })

@@ -17,6 +17,9 @@ import * as diff from '../core/diff.ts'
 import { configError, LiftoffError } from '../core/errors.ts'
 import * as flyway from '../core/flyway.ts'
 import * as git from '../core/git.ts'
+import { finish, readMove } from '../core/move.ts'
+import { recognise, toolById } from '../core/tools.ts'
+import { create, moveCommands } from './move.ts'
 import { misnamedNote, scan, versionNote } from '../core/migration.ts'
 import * as model from '../core/model.ts'
 import * as tests from '../core/tests.ts'
@@ -32,7 +35,7 @@ export type Host = {
   log: runner.Log
 }
 
-type Args = Record<string, unknown>
+export type Args = Record<string, unknown>
 
 
 /**
@@ -49,6 +52,8 @@ function view(cfg: Config) {
     notes: [versionNote(scripts), runner.encodingNoteFor(cfg, scripts)].filter((n): n is string => !!n),
     /** SQL files in the migrations folder that never run, by their names */
     misnamed: misnamedNote(cfg.migrationsDir()) ?? null,
+    /** taken over from another tool, with databases that may not be recorded yet */
+    moving: moving(cfg.root),
     root: cfg.root,
     name: cfg.project.name,
     engine: cfg.project.engine,
@@ -64,6 +69,11 @@ function view(cfg: Config) {
       return { name, role: w.role, url: w.url, user: w.user, has_password: w.has_password, allow_clean: w.allow_clean, shared: w.shared }
     }),
   }
+}
+
+function moving(root: string) {
+  const m = readMove(root)
+  return m ? { tool: m.tool, name: toolById(m.tool)!.name } : null
 }
 
 const load = (p: unknown) => Config.load(String(p))
@@ -151,8 +161,6 @@ function rulesView(cfg: Config) {
   }
 }
 
-/** A thrown error the UI offers to convert the folder for. */
-const flywayProject = () => new LiftoffError('LIFTOFF_FLYWAY_PROJECT', 2, 'This folder has a Flyway project. Convert its settings to open it in LiftOff.')
 
 export const commands: Record<string, (a: Args, h: Host) => unknown> = {
   recent_projects: (_a, h) => readRecent(h).map((r) => ({ ...r, exists: fs.existsSync(path.join(r.path, PROJECT_FILE)) })),
@@ -167,18 +175,19 @@ export const commands: Record<string, (a: Args, h: Host) => unknown> = {
   },
   project_open: (a, h) => {
     const root = s(a, 'path')
-    if (!fs.existsSync(path.join(root, PROJECT_FILE)) && flyway.detect(root).length) {
-      // The UI offers the conversion for this code.
-      throw flywayProject()
-    }
+    const [other] = fs.existsSync(path.join(root, PROJECT_FILE)) ? [] : recognise(root)
+    // The screens offer to move the project for this code.
+    if (other) throw new LiftoffError('LIFTOFF_OTHER_TOOL', 2, `This folder has a ${toolById(other.tool)!.name} project. LiftOff can take it over, in a new folder.`)
     const cfg = load(root)
     remember(h, cfg.project.name, cfg.root)
     return view(cfg)
   },
-  project_convert_flyway: (a, h) => {
-    const root = s(a, 'path')
-    const report = flyway.convert(root, path.basename(root) || 'project')
-    return { report, project: commands.project_open(a, h) }
+  /* moving from another tool */
+  ...moveCommands,
+  move_create: async (a, h) => commands.project_open({ path: await create(a) }, h),
+  move_finish: (a) => {
+    finish(s(a, 'path'))
+    return view(load(a.path))
   },
   history_import: (a, h) => flyway.importHistory(load(a.path), s(a, 'env'), s(a, 'table'), b(a, 'acceptEdited'), h.log),
   env_save: (a) => {
