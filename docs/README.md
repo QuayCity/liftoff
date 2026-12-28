@@ -29,6 +29,7 @@ that fits your situation.
 | [Writing migrations from your changes](guide/generating.md) | `diff` and `generate`, data-loss warnings, hand-written scripts |
 | [Rules on your scripts](guide/rules.md) | `lint`: dropped tables, deletes without `WHERE`, grants, naming; severities, custom rules, allowing a finding |
 | [Unit tests](guide/tests.md) | `test`: tSQLt, plain SQL, pgTAP, utPLSQL and .NET tests on the scratch database |
+| [Setting up unit tests](guide/tests-setup.md) | an example per kind, from an empty folder to a passed test: what to install, settings, files |
 | [Deploying](guide/deploying.md) | `info`, `activity` (what ran where), `migrate`, `check`, drift, `validate`, `repair`, `undo`, running one script, `clean` |
 | [Existing databases](guide/existing-databases.md) | `adopt`, the baseline check on other environments, `baseline`, `capture` |
 | [The schema model](guide/schema-model.md) | one file per object, pulling changes, generating from the model, the pull-request check |

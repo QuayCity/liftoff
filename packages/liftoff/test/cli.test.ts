@@ -85,12 +85,14 @@ test('BUG-011: a password the desktop app saved in the keychain works from the C
   const u = new URL(`${base}/shop_test`)
   const password = decodeURIComponent(u.password)
   u.password = ''
-  assert.equal(saveEnvironment(dir, 'test', { url: u.toString(), password, role: 'test', allow_clean: false, placeholders: {} }, true, true), 'keychain')
+  delete process.env.LIFTOFF_NO_KEYRING // helpers.ts sets it for every other test
   try {
+    assert.equal(saveEnvironment(dir, 'test', { url: u.toString(), password, role: 'test', allow_clean: false, placeholders: {} }, true, true), 'keychain')
     const r = liftoff(dir, ['-e', 'test', 'test-connection'], { keychain: true })
     assert.equal(r.code, 0, r.stderr)
   } finally {
     keychainDelete(dir, 'test')
+    process.env.LIFTOFF_NO_KEYRING = '1'
   }
 })
 
