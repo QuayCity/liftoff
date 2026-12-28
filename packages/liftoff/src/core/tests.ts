@@ -21,7 +21,8 @@ import { configError, LiftoffError } from './errors.ts'
 import { applyPlaceholders, decode, splitStatements } from './migration.ts'
 import { lockOptions, quiet, truthy, type Log } from './runner.ts'
 import { mask, ownTransaction } from './sql.ts'
-import { lit, quote, type SqlServerConn } from './sqlserver.ts'
+import { msLit as lit, msQuote as quote } from './names.ts'
+import type { SqlServerConn } from './sqlserver.ts'
 
 export type Kind = 'sql' | 'tsqlt' | 'pgtap' | 'utplsql' | 'dotnet'
 export const KIND_NAMES: Record<Kind, string> = { sql: 'SQL', tsqlt: 'tSQLt', pgtap: 'pgTAP', utplsql: 'utPLSQL', dotnet: '.NET' }

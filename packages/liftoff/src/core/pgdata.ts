@@ -1,6 +1,7 @@
 // Data compare on PostgreSQL: the queries that count, hash and read rows (see datacompare.ts).
 
-import { PgConn, quoteIdent } from './postgres.ts'
+import { quoteIdent } from './db.ts'
+import type { PgConn } from './postgres.ts'
 import { HEAP_READ, filtered, integerKey, keyId, type DataColumn, type DataTable, type Dialect } from './datadialect.ts'
 
 export const pg: Dialect = {

@@ -10,7 +10,8 @@ import { parseSide } from '../src/core/compare.ts'
 import { Config, init, saveEnvironment } from '../src/core/config.ts'
 import { DataSession } from '../src/core/datacompare.ts'
 import { open, type Conn } from '../src/core/db.ts'
-import { PgConn, withDatabase } from '../src/core/postgres.ts'
+import { pgWithDatabase as withDatabase } from '../src/core/names.ts'
+import { PgConn } from '../src/core/postgres.ts'
 import { SqlServerConn } from '../src/core/sqlserver.ts'
 
 const [engine = 'pg', n = '1000000'] = process.argv.slice(2)

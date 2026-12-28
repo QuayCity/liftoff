@@ -18,8 +18,6 @@ export const quote = (s: string) => `"${s.replaceAll('"', '""')}"`
 /** `'text'`, with `'` doubled. */
 export const lit = (s: string) => `'${s.replaceAll("'", "''")}'`
 
-export const isSqliteUrl = (url: string) => /^(jdbc:)?sqlite:/i.test(url.trim())
-
 /** The file a URL names, as written (relative paths are anchored by the config). */
 export function fileOf(url: string): string {
   const p = url.trim().replace(/^(jdbc:)?sqlite:/i, '')

@@ -11,22 +11,6 @@ import { acquire, activityRow, holderName, holderText, keepRenewing, ownTables, 
 import { splitStatements } from './migration.ts'
 import { copyBlocks } from './sql.ts'
 
-export { quoteIdent }
-
-/** The same connection URL, pointing at another database on the same server. */
-export function withDatabase(url: string, db: string): string {
-  const scheme = url.indexOf('://')
-  if (scheme >= 0) {
-    const rest = url.slice(scheme + 3)
-    const q = rest.indexOf('?')
-    const main = q >= 0 ? rest.slice(0, q) : rest
-    const query = q >= 0 ? rest.slice(q) : ''
-    return `${url.slice(0, scheme + 3)}${main.split('/')[0]}/${db}${query}`
-  }
-  // key=value form
-  return [...url.split(/\s+/).filter((p) => p && !p.startsWith('dbname=')), `dbname=${db}`].join(' ')
-}
-
 type Target = { host: string; port: number; database?: string; user?: string; password?: string; sslmode: string }
 
 /** `postgres://user:pw@host:5432/db?sslmode=require` or `host=… port=… dbname=… user=…`. */

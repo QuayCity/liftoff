@@ -3,7 +3,8 @@ import { test } from 'node:test'
 import { buildUrl, emptyFields, splitUrl } from './connection.ts'
 import { engineForUrl } from './db.ts'
 import { oracleNeedsNoTransaction } from './migration.ts'
-import { parseUrl, quote, splitScript } from './oracle.ts'
+import { oraQuote as quote } from './names.ts'
+import { parseUrl, splitScript } from './oracle.ts'
 
 test('Oracle URLs: LiftOff and JDBC forms to a connect string', () => {
   assert.deepEqual(parseUrl('oracle://db.internal:1522/SHOP'), { connectString: 'db.internal:1522/SHOP' })

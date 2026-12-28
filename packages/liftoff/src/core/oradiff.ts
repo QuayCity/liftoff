@@ -12,7 +12,8 @@ import { compares, type Project } from './config.ts'
 import { configError } from './errors.ts'
 import { ownTables } from './db.ts'
 import { P_DROP, P_DROP_OTHER, P_DROP_TABLES, P_FKS, P_FUNCS, P_KEYS, P_TABLES, P_TRIGGERS, P_TYPES, P_VIEWS, change, sorted, step, withUndo, type Change, type Step } from './changes.ts'
-import { lit, quote, type OracleConn } from './oracle.ts'
+import { oraLit as lit, oraQuote as quote } from './names.ts'
+import type { OracleConn } from './oracle.ts'
 
 export type OraColumn = {
   name: string

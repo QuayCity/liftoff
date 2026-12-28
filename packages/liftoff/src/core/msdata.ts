@@ -1,7 +1,8 @@
 // Data compare on SQL Server: the queries that count, hash and read rows (see datacompare.ts).
 
 import { typeName } from './msdiff.ts'
-import { quote as msQuote, SqlServerConn } from './sqlserver.ts'
+import { msQuote } from './names.ts'
+import type { SqlServerConn } from './sqlserver.ts'
 import type { Conn } from './db.ts'
 import { HEAP_READ, filtered, integerKey, keyId, toPairs, type DataColumn, type DataTable, type Dialect } from './datadialect.ts'
 

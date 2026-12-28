@@ -34,7 +34,7 @@ import {
   type Step,
 } from './changes.ts'
 import type { PgConn } from './postgres.ts'
-import { quoteIdent as q } from './postgres.ts'
+import { quoteIdent as q } from './db.ts'
 
 export type Column = {
   name: string

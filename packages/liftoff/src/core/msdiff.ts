@@ -30,7 +30,8 @@ import {
   type Change,
   type Step,
 } from './changes.ts'
-import { lit, quote, type SqlServerConn } from './sqlserver.ts'
+import { msLit as lit, msQuote as quote } from './names.ts'
+import type { SqlServerConn } from './sqlserver.ts'
 
 export type MsColumn = {
   name: string

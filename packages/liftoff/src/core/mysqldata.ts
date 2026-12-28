@@ -1,6 +1,7 @@
 // Data compare on MySQL: the queries that count, hash and read rows (see datacompare.ts).
 
-import { lit as myLit, quote as myQuote, type MySqlConn } from './mysql.ts'
+import type { MySqlConn } from './mysql.ts'
+import { myLit, myQuote } from './names.ts'
 import { HEAP_READ, filtered, keyId, toPairs, type DataColumn, type DataTable, type Dialect } from './datadialect.ts'
 
 export const my: Dialect = {

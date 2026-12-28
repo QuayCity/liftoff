@@ -11,7 +11,8 @@ import { compares, type Project } from './config.ts'
 import { configError } from './errors.ts'
 import { ownTables } from './db.ts'
 import { P_DROP, P_DROP_OTHER, P_DROP_TABLES, P_FKS, P_FUNCS, P_KEYS, P_TABLES, P_TRIGGERS, P_VIEWS, change, sorted, step, withUndo, type Change, type Step } from './changes.ts'
-import { lit, quote, type MySqlConn } from './mysql.ts'
+import type { MySqlConn } from './mysql.ts'
+import { myLit as lit, myQuote as quote } from './names.ts'
 
 export type MyTable = {
   /** [name, definition line as SHOW CREATE TABLE writes it], in column order */
