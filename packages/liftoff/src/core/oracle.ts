@@ -352,10 +352,13 @@ export class OracleConn implements Conn {
 
   async readHistory(_schema: string, table: string): Promise<HistoryRow[]> {
     if (!(await this.tableExists(table))) return []
+    // Flyway's own table has its columns in small letters.
+    const names = (await this.query('SELECT column_name FROM user_tab_columns WHERE table_name = :1', [table])).map((r) => String(r[0]))
+    const col = (n: string) => quote(names.find((x) => x.toLowerCase() === n) ?? n.toUpperCase())
     const rows = await this.query(
-      `SELECT installed_rank, version, description, type, script, checksum, installed_by,
-              TO_CHAR(installed_on, 'YYYY-MM-DD"T"HH24:MI:SS"Z"'), execution_time, success
-       FROM ${quote(table)} ORDER BY installed_rank`,
+      `SELECT ${['installed_rank', 'version', 'description', 'type', 'script', 'checksum', 'installed_by'].map(col).join(', ')},
+              TO_CHAR(${col('installed_on')}, 'YYYY-MM-DD"T"HH24:MI:SS"Z"'), ${col('execution_time')}, ${col('success')}
+       FROM ${quote(table)} ORDER BY ${col('installed_rank')}`,
     )
     return rows.map((r) => ({
       installed_rank: Number(r[0]),
@@ -404,7 +407,7 @@ export class OracleConn implements Conn {
     await this.query(
       `INSERT INTO ${quote(table)} (id, operation, started_on, execution_time, success, installed_by, os_user, host, pipeline, git_commit, scripts, detail)
        VALUES (:1, :2, TO_TIMESTAMP(:3, 'YYYY-MM-DD"T"HH24:MI:SS.FF3"Z"'), :4, :5, USER, :6, :7, :8, :9, :10, :11)`,
-      [a.id, a.operation, a.started_on, a.execution_time, a.success, a.os_user, a.host, a.pipeline, a.git_commit, a.scripts.join('\n'), a.detail],
+      [a.id, a.operation, a.started_on, a.execution_time, a.success, a.os_user, a.host, a.pipeline, a.git_commit, a.scripts.join('\n') || '\n', a.detail], // an empty text is NULL in Oracle
     )
   }
 

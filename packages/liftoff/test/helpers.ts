@@ -330,8 +330,8 @@ GRANT CREATE SESSION, CREATE TABLE, CREATE VIEW, CREATE SEQUENCE, CREATE PROCEDU
   }
 }
 
-/** Flyway's own history table on any engine: imported once, with its dates and names, and nothing runs again. Both databases start empty. */
-export async function flywayHistory(p: ReturnType<typeof project>): Promise<void> {
+/** Flyway's own history table on any engine: imported once, with its dates and names, and nothing runs again. The database starts empty. `asFlyway`: what Flyway's own table has differently on this engine. */
+export async function flywayHistory(p: ReturnType<typeof project>, asFlyway = ''): Promise<void> {
   const cfg = p.cfg()
   p.write('V1__a.sql', 'create table fw_a (id int);\n')
   p.write('V2__b.sql', 'create table fw_b (id int);\n')
@@ -339,7 +339,8 @@ export async function flywayHistory(p: ReturnType<typeof project>): Promise<void
   const fw = new Config(cfg.root, { ...cfg.project, history_table: old, filters: [] }, cfg.environments)
   await runner.migrate(fw, 'test', { target: '1' })
   const q = dialect[engineForUrl(cfg.env('test').url).name].quote
-  await sql(cfg, 'test', `UPDATE ${q(old)} SET installed_by = 'O''Brien'`)
+  if (asFlyway) await sql(cfg, 'test', asFlyway)
+  await sql(cfg, 'test', `UPDATE ${q(old)} SET ${asFlyway ? '"installed_by"' : 'installed_by'} = 'O''Brien'`)
   const read = (table: string) => withConn('test', cfg.env('test'), (c) => c.readHistory(cfg.historySchema(), table))
   const before = await read(old)
   const r = await flyway.importHistory(cfg, 'test', old, false)

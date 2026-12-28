@@ -308,6 +308,7 @@ const COMMANDS: Record<string, Command> = {
         ...r.skipped.map((s) => `  skipped: ${s}`),
         ...r.edited.map((s) => `  accepted edit: ${s}`),
         ...r.attention.map((s) => `  needs attention: ${s}`),
+        `Next: liftoff -e ${r.environment} check --drift, to see whether the database is what its scripts build`,
       ]
       return [r, text.join('\n')]
     },

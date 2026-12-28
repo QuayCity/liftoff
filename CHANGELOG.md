@@ -18,6 +18,9 @@ headings, list items and bold: the app shows nothing else.
 ### Changed
 - **Opening a Flyway folder in the desktop app now offers the wizard**, which makes the project in a new folder. To convert the settings in the same folder, use liftoff init --from-flyway. In VS Code, Import Flyway Project is replaced by Move from Another Tool.
 
+### Fixed
+- **Oracle: a run that was refused before it ran a script** is now in the activity as well.
+
 ## 0.9.0
 
 ### New
