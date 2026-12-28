@@ -118,8 +118,8 @@ export function createProject(m: Move, accept: boolean): void {
     initWith(to, m.name, m.engine, 'migrations', project.schemas)
     saveProject(to, project)
     writeScripts(to, m)
-    // A scratch database is one person's own: in the file that is not shared.
-    for (const c of m.environments) saveEnvironment(to, c.name, envOf(c), c.role !== 'scratch')
+    // A scratch database is one person's own too: in the file that is not shared.
+    for (const c of m.environments) saveEnvironment(to, c.name, envOf(c), c.role !== 'scratch' && !c.personal)
   } catch (e) {
     if (made) fs.rmSync(made, { recursive: true, force: true })
     else {

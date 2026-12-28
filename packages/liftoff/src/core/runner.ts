@@ -537,7 +537,7 @@ function inTurn<T>(work: () => Promise<T>): Promise<T> {
 }
 
 /** The newest B script at or below `target`. */
-function baselineScript(scripts: Script[], target: Version | undefined): Script | undefined {
+export function baselineScript(scripts: Script[], target: Version | undefined): Script | undefined {
   return scripts
     .filter((s) => s.kind === 'baseline' && (!target || (s.version && compareVersions(s.version, target) <= 0)))
     .sort((a, b) => compareVersions(a.version, b.version))

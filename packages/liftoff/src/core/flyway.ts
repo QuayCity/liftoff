@@ -11,6 +11,7 @@ import { configError, validateError } from './errors.ts'
 import { compareVersions, parseVersion, scan, type Script } from './migration.ts'
 import { quiet, recordRows, type Log, type OldRow } from './runner.ts'
 import { keychainEnabled } from './keychain.ts'
+import { createdSchemas } from './sql.ts'
 
 export const DEFAULT_TABLE = 'flyway_schema_history'
 
@@ -60,7 +61,7 @@ export type FlywayProject = {
   folders: string[]
   /** the project's own prefixes, separator and suffixes (sqlMigrationPrefix, …) */
   naming: Record<string, string>
-  environments: { name: string; env: Environment; skipped: boolean }[]
+  environments: { name: string; env: Environment; skipped: boolean; /** only in flyway.user.toml */ personal: boolean }[]
 }
 
 /** Everything read from either format, before liftoff.toml is written. */
@@ -100,7 +101,9 @@ function parseConf(text: string): Parsed {
   return { envs: env.size ? [['default', env]] : [], settings: sortedMap(settings) }
 }
 
-const asText = (v: unknown): string => (typeof v === 'string' ? v : Array.isArray(v) ? v.map((x) => (typeof x === 'string' ? x : String(x))).join(',') : String(v))
+/** Flyway Desktop's `databaseType`, for a project whose databases are only in someone's own file. */
+const DATABASE_TYPES: Record<string, Engine | undefined> = { sqlserver: 'sqlserver', mysql: 'mysql', oracle: 'oracle', sqlite: 'sqlite' }
+const asText = (v: unknown): string => (typeof v === 'string' ? v : Array.isArray(v) ? v.map(asText).join(',') : isTable(v) ? JSON.stringify(v) : String(v))
 const isTable = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v) && !(v instanceof Date)
 
 function flatten(prefix: string, t: Record<string, unknown>, out: Map<string, string>): void {
@@ -113,14 +116,27 @@ function flatten(prefix: string, t: Record<string, unknown>, out: Map<string, st
 
 const sortedMap = (m: Map<string, string>) => new Map([...m].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
 
-/** flyway.toml: `[environments.<name>]` plus `[flyway]` settings. */
-function parseToml(text: string): Parsed {
-  let t: Record<string, unknown>
+function readToml(text: string, name: string): Record<string, unknown> {
   try {
-    t = parse(text) as Record<string, unknown>
+    return parse(text) as Record<string, unknown>
   } catch (e) {
-    throw configError(`flyway.toml: ${e instanceof Error ? e.message : e}`)
+    throw configError(`${name}: ${e instanceof Error ? e.message : e}`)
   }
+}
+
+/** One person's settings over the team's, key by key. */
+function merge(into: Record<string, unknown>, from: Record<string, unknown>): void {
+  for (const [k, v] of Object.entries(from)) {
+    const old = Object.hasOwn(into, k) ? into[k] : undefined
+    if (isTable(old) && isTable(v)) merge(old, v)
+    else into[k] = v
+  }
+}
+
+/** flyway.toml: `[environments.<name>]` plus `[flyway]` settings. */
+function parseToml(text: string, own?: string): Parsed {
+  const t = readToml(text, 'flyway.toml')
+  if (own !== undefined) merge(t, readToml(own, 'flyway.user.toml'))
   const p: Parsed = { envs: [], settings: new Map() }
   if (isTable(t.environments)) {
     for (const [name, e] of Object.entries(t.environments).sort(([a], [b]) => (a < b ? -1 : 1))) {
@@ -179,7 +195,12 @@ export function readProject(root: string, o: ConvertOptions = {}, copied = false
     source = chosen
   }
   const text = fs.readFileSync(source, 'utf8')
-  const p = source.endsWith('.toml') ? parseToml(text) : parseConf(text)
+  // Next to flyway.toml, Flyway keeps one person's own settings: their databases, users and passwords.
+  const userFile = path.join(path.dirname(source), 'flyway.user.toml')
+  const own = source.endsWith('.toml') && fs.existsSync(userFile) ? fs.readFileSync(userFile, 'utf8') : undefined
+  const p = source.endsWith('.toml') ? parseToml(text, own) : parseConf(text)
+  const team = own === undefined ? undefined : readToml(text, 'flyway.toml').environments
+  const personal = (name: string) => own !== undefined && !(isTable(team) && Object.hasOwn(team, name))
   const r: ConvertReport = { source, sources: found, written: '', environments: [], migrations: '', schemas: [], flyway_table: '', not_converted: [], notes: [], planned: [], preview: true }
   for (const other of found.filter((f) => f !== source)) r.notes.push(`${other} was also found and was not merged; ${source} was used`)
 
@@ -209,7 +230,7 @@ export function readProject(root: string, o: ConvertOptions = {}, copied = false
   const envSchemas = p.envs.find(([, e]) => e.has('schemas'))
   if (!schemas.length && envSchemas) schemas = envSchemas[1].get('schemas')!.split(',').map((s) => s.trim())
   const urls = p.envs.map(([, e]) => e.get('url')?.trim() ?? '')
-  const engine = urls.some((u) => u.startsWith('jdbc:sqlserver:')) ? 'sqlserver' : urls.some((u) => u.startsWith('jdbc:mysql:')) ? 'mysql' : urls.some((u) => u.startsWith('jdbc:oracle:')) ? 'oracle' : urls.some((u) => u.startsWith('jdbc:sqlite:')) ? 'sqlite' : 'postgresql'
+  const engine = urls.some((u) => u.startsWith('jdbc:sqlserver:')) ? 'sqlserver' : urls.some((u) => u.startsWith('jdbc:mysql:')) ? 'mysql' : urls.some((u) => u.startsWith('jdbc:oracle:')) ? 'oracle' : urls.some((u) => u.startsWith('jdbc:sqlite:')) ? 'sqlite' : (DATABASE_TYPES[p.settings.get('databaseType')?.toLowerCase() ?? ''] ?? 'postgresql')
   if (defaultSchemaSetting) schemas = [defaultSchemaSetting, ...schemas.filter((s) => s !== defaultSchemaSetting)]
   if (!schemas.length) schemas.push(...defaultSchemas(engine))
   r.schemas = schemas
@@ -224,9 +245,23 @@ export function readProject(root: string, o: ConvertOptions = {}, copied = false
   // Settings understood but not needed, and ones that cannot be carried over.
   for (const [k, v] of p.settings) {
     let reason: string
+    if (k === 'redgateCompare.staticDataTables') {
+      const tables = [...v.matchAll(/\{[^{}]*\}/g)].map(([t]) => JSON.parse(t) as { schema?: string; table?: string })
+      r.not_converted.push(`static data tables ${tables.map((t) => [t.schema, t.table].filter(Boolean).join('.')).join(', ')}: to compare their rows in LiftOff, name each in liftoff.toml with [[reference_data]]`)
+      continue
+    }
+    if (/^redgateCompare\.(.+\.)?filterFile$/.test(k)) {
+      r.not_converted.push(`the compare filter ${v}: LiftOff has its own, [[project.filters]] in liftoff.toml`)
+      continue
+    }
+    if (/key|token|secret|password/i.test(k) && !k.startsWith('redgateCompare.')) {
+      r.not_converted.push(`${k}: not used by LiftOff`) // its value is nobody's business
+      continue
+    }
     if (k.startsWith('flywayDesktop.') || k.startsWith('redgateCompare.') || ['id', 'name', 'databaseType'].includes(k)) continue
     if (k.startsWith('placeholder')) reason = 'LiftOff always replaces `${name}` placeholders, with Flyway\'s default `${` `}` markers'
     else if (k.startsWith('callbacks')) reason = 'Java callbacks need a JVM and are not supported; SQL callback files (beforeMigrate.sql, afterMigrate.sql, …) in the migrations folder run as they are'
+    else if (k === 'callbackLocations') reason = 'LiftOff runs SQL callback files (beforeMigrate.sql, afterMigrate.sql, …) from the migrations folder; put them there'
     else if (k.startsWith('javaMigrations') || k.startsWith('resolvers')) reason = 'Java migrations and resolvers need a JVM; they are not supported'
     else if (NAMING.includes(k)) {
       if (copied) continue
@@ -264,6 +299,7 @@ export function readProject(root: string, o: ConvertOptions = {}, copied = false
     environments.push({
       name: saveName,
       skipped,
+      personal: personal(envName),
       env: {
         url,
         user: user === undefined ? undefined : interpolateFlyway(user),
@@ -292,14 +328,27 @@ export function convert(root: string, name: string, useKeychain = keychainEnable
   const p = readProject(root, o)
   const r = p.report
   if (fs.existsSync(path.join(root, PROJECT_FILE))) throw configError(`${PROJECT_FILE} already exists; remove it to convert again`)
+  const dir = path.resolve(root, r.migrations)
+  const sqls = fs.existsSync(dir) ? scan(dir).filter((s) => s.kind !== 'undo').map((s) => s.sql) : []
+  withCreated(p.schemas, sqls, p.engine, p.placeholders, r.notes)
   if (o.preview) return r
   initWith(root, name, p.engine, r.migrations, p.schemas)
   saveProject(root, { ...Config.load(root).project, placeholders: p.placeholders, filters: p.filters })
   for (const e of p.environments.filter((e) => !e.skipped)) {
-    saveEnvironment(root, e.name, e.env, true, useKeychain)
+    saveEnvironment(root, e.name, e.env, !e.personal, useKeychain)
     r.environments.push(e.name)
   }
   return Object.assign(r, { written: path.join(root, PROJECT_FILE), preview: false })
+}
+
+/** Adds the schemas the scripts make to the project's own, and says so: otherwise nothing compares them, and scratch cannot be rebuilt. */
+export function withCreated(schemas: string[], sqls: string[], engine: Engine, placeholders: Record<string, string>, notes: string[]): void {
+  const filled = sqls.map((s) => s.replace(/\$\{([^{}]+)\}/g, (all, k: string) => (Object.hasOwn(placeholders, k) ? placeholders[k] : all)))
+  const has = new Set(schemas.map((s) => (engine === 'sqlserver' ? s.toLowerCase() : s)))
+  const more = createdSchemas(filled, engine).filter((s) => !has.has(engine === 'sqlserver' ? s.toLowerCase() : s))
+  if (!more.length) return
+  schemas.push(...more)
+  notes.push(`the scripts also make the schema${more.length > 1 ? 's' : ''} ${more.join(', ')}, so LiftOff manages ${more.length > 1 ? 'them' : 'it'} too (\`schemas\` in liftoff.toml)`)
 }
 
 /* ---------- one-time history import ---------- */

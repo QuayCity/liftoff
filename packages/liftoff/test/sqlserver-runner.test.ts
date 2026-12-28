@@ -7,7 +7,7 @@ import { saveProject } from '../src/core/config.ts'
 import { LiftoffError, MigrationError } from '../src/core/errors.ts'
 import * as runner from '../src/core/runner.ts'
 import { SqlServerConn } from '../src/core/sqlserver.ts'
-import { batches, sizes, killedRun, limitsAndConditions, lostConnection, referenceRows, project, sql, succeeds, msDatabases, flywayHistory } from './helpers.ts'
+import { batches, sizes, killedRun, limitsAndConditions, lostConnection, referenceRows, project, sql, succeeds, msDatabases, flywayHistory, movedSchemas } from './helpers.ts'
 
 const base = process.env.LIFTOFF_TEST_MSSQL
 
@@ -207,4 +207,9 @@ test('SQL Server: a data change in batches', { skip: !base && 'set LIFTOFF_TEST_
 test('SQL Server: Flyway history', { skip: !base && 'set LIFTOFF_TEST_MSSQL' }, async () => {
   await msDatabases(base!, ['shop_fw'])
   await flywayHistory(project('sqlserver', [['test', `${base};databaseName=shop_fw`, 'test']]))
+})
+
+test('SQL Server: a moved project whose scripts make a schema', { skip: !base && 'set LIFTOFF_TEST_MSSQL' }, async () => {
+  await msDatabases(base!, ['shop_mv', 'shop_mv_scratch'])
+  await movedSchemas('sqlserver', `${base};databaseName=shop_mv`, `${base};databaseName=shop_mv_scratch`)
 })

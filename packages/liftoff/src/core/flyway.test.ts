@@ -4,7 +4,7 @@ import * as os from 'node:os'
 import * as path from 'node:path'
 import { test } from 'node:test'
 import { Config, PROJECT_FILE, USER_FILE } from './config.ts'
-import { convert, interpolateFlyway, jdbcToUrl } from './flyway.ts'
+import { convert, readProject, interpolateFlyway, jdbcToUrl } from './flyway.ts'
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'lo-fw-'))
 
@@ -96,4 +96,52 @@ test('a preview writes nothing; the chosen environments and roles are used', () 
   const cfg = Config.load(dir)
   assert.deepEqual([...cfg.environments.keys()].sort(), ['development', 'live'])
   assert.equal(cfg.env('live').role, 'prod')
+})
+
+test('a flyway.toml as Flyway Desktop writes it: lists of tables, dates, and no secrets in the report', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lo-fwdesktop-'))
+  fs.writeFileSync(
+    path.join(dir, 'flyway.toml'),
+    `databaseType = "SqlServer"
+[flyway]
+locations = ["filesystem:migrations"]
+callbackLocations = ["filesystem:callbacks"]
+licenseKey = "FL01-NOT-REAL"
+odd = [ { a = 1 }, { a = 2024-01-01 } ]
+[redgateCompare.sqlserver]
+filterFile = "Filter.scpf"
+[[redgateCompare.staticDataTables]]
+schema = "dbo"
+table = "category"
+[[redgateCompare.staticDataTables]]
+schema = "dbo"
+table = "severity"
+[environments.shadow]
+url = "jdbc:sqlserver://db;databaseName=shadow"
+provisioner = "clean"
+[[environments.shadow.resolvers.list]]
+name = "x"
+`,
+  )
+  const { report, engine } = readProject(dir, {}, true)
+  assert.equal(engine, 'sqlserver')
+  const said = report.not_converted.join('\n')
+  assert.match(said, /static data tables dbo\.category, dbo\.severity: .*reference_data/)
+  assert.match(said, /Filter\.scpf/)
+  assert.match(said, /callbackLocations = filesystem:callbacks: .*migrations folder/)
+  assert.match(said, /licenseKey: /)
+  assert.ok(!said.includes('NOT-REAL') && !said.includes('[object'), said)
+})
+
+test('flyway.user.toml: its databases come along, and stay personal', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lo-fwuser-'))
+  fs.writeFileSync(path.join(dir, 'flyway.toml'), '[flyway]\nlocations = ["filesystem:sql"]\n[environments.test]\nurl = "jdbc:sqlserver://db;databaseName=test"\nuser = "app"\n[flywayDesktop]\ndevelopmentEnvironment = "mine"\n')
+  fs.writeFileSync(path.join(dir, 'flyway.user.toml'), '[environments.mine]\nurl = "jdbc:sqlserver://db;databaseName=mine"\nuser = "me"\npassword = "pw-mine"\n[environments.test]\npassword = "pw-test"\n')
+  const p = readProject(dir, {}, true)
+  assert.deepEqual(p.environments.map((e) => [e.name, e.env.role, e.env.user, e.env.password, e.personal]), [['mine', 'dev', 'me', 'pw-mine', true], ['test', 'test', 'app', 'pw-test', false]])
+  convert(dir, 'x', false)
+  const shared = fs.readFileSync(path.join(dir, PROJECT_FILE), 'utf8')
+  assert.match(shared, /databaseName=test/)
+  assert.ok(!shared.includes('mine') && !shared.includes('pw-'), shared)
+  assert.match(fs.readFileSync(path.join(dir, USER_FILE), 'utf8'), /databaseName=mine/)
 })

@@ -12,7 +12,7 @@ import { convertChangeSets, propertiesOf, readChangelog, readChangelogRoots, slu
 import { callbackEvent, decode, parseName, parseVersion } from './migration.ts'
 import { toolById, walk, type ToolId } from './tools.ts'
 
-export type Connection = { name: string; url: string; user?: string; password?: string; role: Role; allow_clean?: boolean; placeholders?: Record<string, string> }
+export type Connection = { name: string; url: string; user?: string; password?: string; role: Role; allow_clean?: boolean; placeholders?: Record<string, string>; /** one person's own: not in the shared settings */ personal?: boolean }
 
 export type ReadOptions = {
   /** needed when no connection was found that tells it */
@@ -73,15 +73,18 @@ export function readOld(tool: ToolId, from: string, o: ReadOptions = {}): OldPro
   const engine = o.engine ?? f.engine ?? (connections.length ? engineForUrl(connections[0].url).id : undefined)
   const table = o.table ?? f.table ?? t.table
   const pattern = o.table && tool === 'liquibase' ? `${o.table}*` : table
+  const schemas = [...(f.schemas ?? (engine ? defaultSchemas(engine) : []))]
+  const notes = [...(f.notes ?? [])]
+  if (engine) flyway.withCreated(schemas, (f.scripts ?? []).filter((s) => !s.name.startsWith('U')).map((s) => s.sql), engine, f.placeholders ?? {}, notes)
   return {
     tool,
     keep: t.keep,
     ...(engine && { engine }),
-    schemas: f.schemas ?? (engine ? defaultSchemas(engine) : []),
+    schemas,
     ...(table && { table: table.replace(/\*$/, '') }),
     scripts: f.scripts ?? [],
     not_carried: f.not_carried ?? [],
-    notes: f.notes ?? [],
+    notes,
     changelogs: f.changelogs ?? [],
     contexts: f.contexts ?? [],
     variables: f.variables ?? [],
@@ -296,7 +299,7 @@ const READERS: Partial<Record<ToolId, Reader>> = {
     return {
       engine: p.engine, schemas: p.schemas, table: p.report.flyway_table, placeholders: p.placeholders, filters: p.filters, scripts, not_carried,
       notes: p.report.notes.filter((n) => !n.includes('history import')),
-      connections: p.environments.map(({ name, env }) => ({ name, url: env.url, user: env.user, password: env.password, role: env.role, allow_clean: env.allow_clean, placeholders: env.placeholders })),
+      connections: p.environments.map(({ name, env, personal }) => ({ name, personal, url: env.url, user: env.user, password: env.password, role: env.role, allow_clean: env.allow_clean, placeholders: env.placeholders })),
     }
   },
 

@@ -3,6 +3,26 @@
 
 import type { Engine } from './config.ts'
 
+/**
+ * The schemas that scripts make (and do not drop again), in order, also inside EXEC('…').
+ * ponytail: found by reading, not by parsing; a name put together at run time is missed.
+ */
+export function createdSchemas(sqls: string[], engine: Engine): string[] {
+  if (engine !== 'postgresql' && engine !== 'sqlserver') return []
+  const found = new Map<string, string>()
+  for (const sql of sqls) {
+    const text = sql.replace(/\/\*[\s\S]*?\*\/|--.*$|^\s*(?:PRINT|RAISERROR|RAISE)\b.*$/gim, '')
+    for (const [, verb, raw] of text.matchAll(/\b(CREATE|DROP)\s+SCHEMA\s+(?:IF\s+(?:NOT\s+)?EXISTS\s+)?(?!AUTHORIZATION\b)(\[(?:[^\]]|\]\])+\]|"(?:[^"]|"")+"|[\p{L}_][\p{L}\w$]*)/giu)) {
+      const plain = raw[0] === '[' ? raw.slice(1, -1).replaceAll(']]', ']') : raw[0] === '"' ? raw.slice(1, -1).replaceAll('""', '"') : engine === 'postgresql' ? raw.toLowerCase() : raw
+      if (plain.includes('${')) continue
+      const key = engine === 'sqlserver' ? plain.toLowerCase() : plain
+      if (verb.toUpperCase() === 'DROP') found.delete(key)
+      else if (!found.has(key)) found.set(key, plain)
+    }
+  }
+  return [...found.values()]
+}
+
 export type Token = { up: string; raw: string; at: number; line: number; depth: number }
 
 /** `COPY … FROM stdin;` and the rows after it: where the statement starts, its `;`, the rows, and what follows the `\.` line. */
