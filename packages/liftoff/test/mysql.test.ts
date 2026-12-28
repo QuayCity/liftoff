@@ -10,7 +10,7 @@ import { MigrationError } from '../src/core/errors.ts'
 import * as model from '../src/core/model.ts'
 import { MySqlConn } from '../src/core/mysql.ts'
 import * as runner from '../src/core/runner.ts'
-import { batches, sizes, killedRun, limitsAndConditions, lostConnection, referenceRows, project, sql, succeeds } from './helpers.ts'
+import { batches, sizes, killedRun, limitsAndConditions, lostConnection, referenceRows, project, sql, succeeds, flywayHistory } from './helpers.ts'
 
 const base = process.env.LIFTOFF_TEST_MYSQL
 
@@ -311,4 +311,9 @@ test('MySQL: rules know how big a table is', { skip: !base && 'set LIFTOFF_TEST_
 test('MySQL: a data change in batches', { skip: !base && 'set LIFTOFF_TEST_MYSQL' }, async () => {
   await fresh('lost_test')
   await batches(project('mysql', [['test', `${base}/lost_test`, 'test']]), (set, where) => `update jobs set ${set} where ${where} limit 10`, 'delete from jobs where id >= 0 limit 10')
+})
+
+test('MySQL: Flyway history', { skip: !base && 'set LIFTOFF_TEST_MYSQL' }, async () => {
+  await fresh('fw_test')
+  await flywayHistory(project('mysql', [['test', `${base}/fw_test`, 'test']]))
 })

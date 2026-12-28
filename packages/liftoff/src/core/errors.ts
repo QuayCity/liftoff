@@ -3,8 +3,8 @@
 
 export type ErrorCode =
   | 'LIFTOFF_CONFIG'
-  /** the desktop app: the folder has a Flyway project to convert */
-  | 'LIFTOFF_FLYWAY_PROJECT'
+  /** the screens: the folder has a project of another migration tool, to move */
+  | 'LIFTOFF_OTHER_TOOL'
   /** the folder chosen for a new project is used by something else */
   | 'LIFTOFF_FOLDER_IN_USE'
   | 'LIFTOFF_CONNECT'

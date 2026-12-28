@@ -12,7 +12,7 @@ import * as diff from '../src/core/diff.ts'
 import { LiftoffError, MigrationError } from '../src/core/errors.ts'
 import * as model from '../src/core/model.ts'
 import * as runner from '../src/core/runner.ts'
-import { batches, project, referenceRows, sql, succeeds } from './helpers.ts'
+import { batches, project, referenceRows, sql, succeeds, flywayHistory } from './helpers.ts'
 
 test('the SQLite sample project runs and undoes', async () => {
   const { createSample } = await import('../src/core/sample.ts')
@@ -477,4 +477,9 @@ test('SQLite: reference data', async () => {
 test('SQLite: a data change in batches', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lo-litebatch-'))
   await batches(project('sqlite', [['test', `sqlite:${dir}/test.db`, 'test']]), (set, where) => `update jobs set ${set} where id in (select id from jobs where ${where} limit 10)`, 'delete from jobs where id in (select id from jobs limit 10)')
+})
+
+test('SQLite: Flyway history', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lo-litefw-'))
+  await flywayHistory(project('sqlite', [['test', `sqlite:${dir}/test.db`, 'test']]))
 })

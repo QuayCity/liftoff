@@ -10,7 +10,7 @@ import { MigrationError } from '../src/core/errors.ts'
 import * as model from '../src/core/model.ts'
 import { OracleConn } from '../src/core/oracle.ts'
 import * as runner from '../src/core/runner.ts'
-import { batches, freshOracleUsers, sizes, killedRun, limitsAndConditions, lostConnection, referenceRows, project, sql, succeeds } from './helpers.ts'
+import { batches, freshOracleUsers, sizes, killedRun, limitsAndConditions, lostConnection, referenceRows, project, sql, succeeds, flywayHistory } from './helpers.ts'
 
 /** e.g. oracle://system:liftoff@localhost:51621/FREEPDB1: a user that may create users. */
 const admin = process.env.LIFTOFF_TEST_ORACLE
@@ -333,4 +333,9 @@ test('Oracle: rules know how big a table is', { skip: !admin && 'set LIFTOFF_TES
 test('Oracle: a data change in batches', { skip: !admin && 'set LIFTOFF_TEST_ORACLE' }, async () => {
   await freshUsers('lost_test')
   await batches(project('oracle', [['test', url, 'test', env('lost_test')]]), (set, where) => `update jobs set ${set} where ${where} and rownum <= 10`, 'delete from jobs where rownum <= 10')
+})
+
+test('Oracle: Flyway history', { skip: !admin && 'set LIFTOFF_TEST_ORACLE' }, async () => {
+  await freshUsers('fw_test')
+  await flywayHistory(project('oracle', [['test', url, 'test', env('fw_test')]]))
 })
