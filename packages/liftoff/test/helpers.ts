@@ -10,13 +10,14 @@ import { spawn } from 'node:child_process'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
-import { Config, init, saveEnvironment, saveRules, type Environment, type Role } from '../src/core/config.ts'
+import { Config, defaultSchemas, init, saveEnvironment, saveRules, type Environment, type Role } from '../src/core/config.ts'
 import { dialect, engineForUrl, open, withConn } from '../src/core/db.ts'
 import * as flyway from '../src/core/flyway.ts'
 import { MigrationError } from '../src/core/errors.ts'
 import * as checks from '../src/core/checks.ts'
 import * as diff from '../src/core/diff.ts'
 import * as model from '../src/core/model.ts'
+import * as move from '../src/core/move.ts'
 import { parseRules } from '../src/core/rules.ts'
 import * as runner from '../src/core/runner.ts'
 
@@ -349,4 +350,30 @@ export async function flywayHistory(p: ReturnType<typeof project>, asFlyway = ''
   assert.deepEqual(await read(old), before, "Flyway's table stays as it was")
   assert.deepEqual((await runner.migrate(cfg, 'test')).applied.map((a) => a.script), ['V2__b.sql'])
   await assert.rejects(flyway.importHistory(cfg, 'test', old, false), /only runs once/)
+}
+
+/** A moved project whose scripts make a schema: it is managed too, and the scratch database can be rebuilt again and again. */
+export async function movedSchemas(engine: 'postgresql' | 'sqlserver', url: string, scratch: string): Promise<void> {
+  const from = fs.mkdtempSync(path.join(os.tmpdir(), 'lo-mvs-'))
+  const go = engine === 'sqlserver' ? 'GO\n' : ''
+  const q = engine === 'sqlserver' ? '[Sales Data]' : '"Sales Data"'
+  fs.mkdirSync(path.join(from, 'sql'))
+  fs.writeFileSync(path.join(from, 'flyway.toml'), `databaseType = "${engine === 'sqlserver' ? 'SqlServer' : 'PostgreSql'}"\n[flyway]\nlocations = ["filesystem:sql"]\n`)
+  fs.writeFileSync(path.join(from, 'sql', 'V001_20250101__first.sql'), `-- CREATE SCHEMA not_this;\nCREATE SCHEMA ${q};\n${go}CREATE TABLE ${q}.orders (id int);\n`)
+  fs.writeFileSync(path.join(from, 'sql', 'V002_20250102__116 - more.sql'), `CREATE TABLE ${q}.lines (id int);\n`)
+  const env = (role: Role, u: string): Environment => ({ url: u, role, allow_clean: role === 'scratch', placeholders: {} })
+  const main = defaultSchemas(engine)
+  await runner.migrate(new Config(from, { name: 'old', engine, migrations: 'sql', schemas: main, history_table: 'flyway_schema_history', filters: [], lock: 'advisory', placeholders: {} }, new Map([['test', env('test', url)]])), 'test')
+  // LiftOff played Flyway here; Flyway keeps no activity.
+  await sql(new Config(from, { name: 'old', engine, migrations: 'sql', schemas: main, history_table: 'h', filters: [], lock: 'advisory', placeholders: {} }, new Map([['test', env('test', url)]])), 'test', `DROP TABLE ${main[0]}.flyway_schema_history_activity`)
+  const plan = move.readOld('flyway', from)
+  assert.deepEqual(plan.schemas, [...main, 'Sales Data'])
+  const to = path.join(from, '..', `${path.basename(from)}-new`)
+  move.createProject({ tool: 'flyway', from, to, name: 'new', engine, plan, environments: [{ name: 'test', url, role: 'test' }, { name: 'scratch', url: scratch, role: 'scratch' }] }, false)
+  const cfg = Config.load(to)
+  for (const time of ['first', 'second']) assert.deepEqual((await move.prove(cfg, 'test', {})).differences, [], `the ${time} time`)
+  await sql(cfg, 'test', `CREATE TABLE ${q}.by_hand (id int)`)
+  assert.deepEqual((await move.prove(cfg, 'test', {})).differences.map((d) => d.id), ['table:Sales Data.by_hand'])
+  await sql(cfg, 'test', `DROP TABLE ${q}.by_hand`)
+  assert.equal((await move.record(cfg, 'test', {})).recorded.length, 2)
 }

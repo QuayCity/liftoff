@@ -32,7 +32,7 @@ function environments(m: Input, plan: mv.OldProject): mv.Connection[] {
     const url = anchored(m.to || m.from, e.url.trim())
     // The old password goes to the server it was for, and to no other.
     const samePlace = old !== undefined && serverName(old.url) === serverName(url)
-    return { name: e.name, url, role: e.role, user: e.user || (samePlace ? old.user : undefined), password: e.password || (samePlace ? old.password : undefined), ...(old && e.role === old.role && { allow_clean: old.allow_clean }), ...(old?.placeholders && { placeholders: old.placeholders }) }
+    return { name: e.name, url, role: e.role, user: e.user || (samePlace ? old.user : undefined), password: e.password || (samePlace ? old.password : undefined), ...(old && e.role === old.role && { allow_clean: old.allow_clean }), ...(old?.placeholders && { placeholders: old.placeholders }), ...(old?.personal && { personal: true }) }
   })
 }
 /** The server of a URL without its database. A form `serverOf` cannot take apart stays whole: it is only equal to itself. */

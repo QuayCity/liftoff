@@ -5,7 +5,7 @@ import { test } from 'node:test'
 import { open } from '../src/core/db.ts'
 import { LiftoffError, MigrationError } from '../src/core/errors.ts'
 import * as runner from '../src/core/runner.ts'
-import { batches, sizes, killedRun, limitsAndConditions, lostConnection, referenceRows, pgSchemaReset, project, sql } from './helpers.ts'
+import { batches, sizes, killedRun, limitsAndConditions, lostConnection, referenceRows, pgSchemaReset, project, sql, movedSchemas } from './helpers.ts'
 
 const base = process.env.LIFTOFF_TEST_PG
 
@@ -255,4 +255,14 @@ test('PostgreSQL: a data change in batches', { skip: !base && 'set LIFTOFF_TEST_
   const p = project('postgresql', [['test', `${base}/shop_test`, 'test']])
   await sql(p.cfg(), 'test', pgSchemaReset)
   await batches(p, (set, where) => `update jobs set ${set} where id in (select id from jobs where ${where} limit 10)`, 'delete from jobs where id in (select id from jobs limit 10)')
+})
+
+test('PostgreSQL: a moved project whose scripts make a schema', { skip: !base && 'set LIFTOFF_TEST_PG' }, async () => {
+  const c = await open('postgres', { url: `${base}/postgres`, role: 'prod', allow_clean: false, placeholders: {} })
+  for (const db of ['shop_mv', 'shop_mv_scratch']) {
+    await c.batch(`drop database if exists ${db} with (force)`)
+    await c.batch(`create database ${db}`)
+  }
+  await c.close()
+  await movedSchemas('postgresql', `${base}/shop_mv`, `${base}/shop_mv_scratch`)
 })

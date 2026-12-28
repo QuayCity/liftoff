@@ -6,13 +6,14 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { saveEnvironment, type Config, type Environment, type Role } from './config.ts'
 import { PHASES, type Change, type Step } from './changes.ts'
-import { engineForUrl, open, type Conn } from './db.ts'
+import { dialect, engineForUrl, open, type Conn } from './db.ts'
 import { ops, opsFor, type Model } from './engines.ts'
 import { configError } from './errors.ts'
 import { nextVersion, parseName, scan, compareVersions, parseVersion } from './migration.ts'
 import { notCompared } from './pgdiff.ts'
 import { createReference, diffReference, missingReference, readReference, referenceFiles, type ReferenceData } from './reference.ts'
 import * as runner from './runner.ts'
+import { createdSchemas } from './sql.ts'
 
 /** A database's schema, read by the engine it runs on (`engine`: the engine's tag, see engines.ts), with the rows of the reference tables. */
 export type Schema = { engine: string; model: Model; reference?: ReferenceData }
@@ -54,12 +55,28 @@ export function scratchEnv(cfg: Config, scratch: string | undefined): [string, E
   return [name, env]
 }
 
+/**
+ * Empties the scratch database. A schema that the scripts make themselves goes away too, so that a
+ * plain CREATE SCHEMA works each time; one from before the baseline script stays, as nothing makes it.
+ */
+async function reset(cfg: Config, s: Conn, target: string | undefined, without: string[] = []): Promise<void> {
+  await s.resetSchemas(cfg.project.schemas)
+  const scripts = scan(cfg.migrationsDir())
+  const to = target === undefined ? undefined : parseVersion(target)
+  const base = runner.baselineScript(scripts, to)
+  const run = scripts.filter((x) => x === base || (x.kind === 'versioned' && !without.includes(x.fileName) && (!to || compareVersions(x.version, to) <= 0) && (!base || compareVersions(x.version, base.version) > 0)))
+  const made = new Set(createdSchemas(run.map((x) => x.sql), dialect[s.engine].id))
+  const q = dialect[s.engine].quote
+  // What cannot be dropped stays, as before: the script then says what is wrong.
+  for (const name of cfg.project.schemas.slice(1)) if (made.has(name)) await s.batch(`DROP SCHEMA ${q(name)}`).catch(() => {})
+}
+
 /** Erases the scratch database and runs the migrations into it (up to `target` when given). Close the result. */
 export async function rebuildScratch(cfg: Config, name: string, env: Environment, target: string | undefined, log: runner.Log, skipRepeatables = false, as?: string, without?: string[]): Promise<Conn> {
   log('info', `Rebuilding scratch database '${name}' from migrations${target ? ` up to ${target}` : ''}`)
   const s = await open(name, env)
   try {
-    await s.resetSchemas(cfg.project.schemas)
+    await reset(cfg, s, target, without)
     await runner.migrate(cfg, name, { outOfOrder: true, target, allowNonEmpty: true, skipRepeatables, as, without, build: true }, log)
     return s
   } catch (e) {
@@ -327,7 +344,7 @@ export async function squash(cfg: Config, upTo: string | undefined, description:
   if (cfg.usesPlaceholders()) log('warn', `placeholders are written into the script with the values of '${name}'; check them before committing`)
   log('info', `Building '${name}' from the versioned scripts${upTo ? ` up to ${upTo}` : ''}`)
   const { changes, applied } = await using(open(name, env), async (s) => {
-    await s.resetSchemas(cfg.project.schemas)
+    await reset(cfg, s, upTo)
     const r = await runner.migrate(cfg, name, { outOfOrder: true, target: upTo, allowNonEmpty: true, skipRepeatables: true, build: true }, log)
     return { changes: createAll(await modelOf(cfg, s)), applied: r.applied.length }
   })
