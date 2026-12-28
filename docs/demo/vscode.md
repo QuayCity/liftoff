@@ -227,7 +227,7 @@ commit, deploy."
   the command line; **LiftOff: Set Up Pipeline** writes a GitHub Actions workflow."
 - "For an **existing database**, **Run Pending Migrations** offers to adopt it as a baseline
   script, and every environment is checked against it."
-- "Coming from **Flyway**? **Import Flyway Project** converts the settings and keeps the scripts."
+- "Coming from **another migration tool**? **Move from Another Tool** takes over the project and shows what will happen first."
 - "**Compare Data…** compares rows too, fast on tables with millions of rows."
 - "**Show Log** shows every `liftoff` command the extension ran."
 - "It is open source (MIT) and talks to nothing but your databases: no telemetry, no update checks."

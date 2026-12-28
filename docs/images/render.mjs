@@ -14,7 +14,7 @@ const repo = join(here, '..', '..')
 const { chromium } = createRequire(join(repo, 'e2e', 'package.json'))('playwright')
 
 const port = 4327
-const preview = spawn('npx', ['vite', 'preview', '--port', String(port), '--strictPort'], { cwd: join(repo, 'apps', 'desktop'), shell: true, stdio: 'ignore' })
+const preview = spawn(process.execPath, [join('node_modules', 'vite', 'bin', 'vite.js'), 'preview', '--port', String(port), '--strictPort'], { cwd: join(repo, 'apps', 'desktop'), stdio: 'ignore' })
 const base = `http://localhost:${port}/`
 for (let i = 0; ; i++) {
   if (await fetch(base).then((r) => r.ok, () => false)) break
@@ -60,6 +60,23 @@ await shot('data-compare.png', 'ws=Compare', async (page) => {
 })
 await shot('rules.png', 'ws=Rules', (page) => page.getByText('drop-table').first().waitFor())
 await shot('start.png', '', (page) => page.getByRole('heading', { name: 'Start a project' }).waitFor(), 'light', '')
+// The guide's page about moving from another tool: the wizard's preview.
+await shot('move-preview.png', '', async (page) => {
+  const next = () => page.getByRole('button', { name: 'Next', exact: true }).click()
+  await page.getByRole('button', { name: 'Move to LiftOff…' }).click()
+  await page.getByLabel('Folder of the old project').fill('C:/repos/shop-liquibase')
+  await page.getByRole('strong').first().waitFor()
+  await next()
+  await page.getByLabel('Folder for the new project').fill('C:/repos/shop-database')
+  await page.getByText('This folder is free').waitFor()
+  await next()
+  await page.getByRole('radio', { name: /Keep the scripts/ }).waitFor()
+  await next()
+  await page.getByRole('button', { name: 'Create it' }).click()
+  await page.getByLabel('Scratch connection URL').waitFor()
+  await next()
+  await page.getByRole('button', { name: /V0001/ }).waitFor()
+}, 'light', '')
 await shot('connection.png', 'ws=Environments', async (page) => {
   await page.getByRole('button', { name: 'Add environment' }).first().click()
   const d = page.getByRole('dialog')

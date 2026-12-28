@@ -13,7 +13,7 @@ const GROUPS: [string, string[]][] = [
   ['Existing databases and baselines', ['adopt', 'squash', 'rebaseline']],
   ['Compare', ['compare', 'snapshot', 'data-compare']],
   ['Teams and pipelines', ['renumber', 'ci', 'mcp']],
-  ['Flyway', ['import-flyway-history']],
+  ['Moving from another tool', ['import', 'import-history', 'import-flyway-history']],
 ]
 
 const listed = help().split('Commands:')[1].split('Options:')[0].trim().split('\n').map((l) => l.trim().split(/\s+/)[0])

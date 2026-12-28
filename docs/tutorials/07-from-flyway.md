@@ -4,14 +4,14 @@ You have a Flyway project: a `flyway.toml`, a `sql/` folder with `V1__…`, `V2_
 databases that ran them. This tutorial carries it over to LiftOff. Your scripts keep their names
 and checksums, your databases keep what they ran, and the Flyway files stay as they are.
 
-It takes about 15 minutes. The command line is shown; the desktop app (**Open folder…** →
-**Convert settings…**) and VS Code (**Import Flyway Project**) walk through the same steps.
+It takes about 15 minutes. The command line is shown, and LiftOff goes next to Flyway in the same folder.
+Would you rather have a new folder, and see everything first? Use [the wizard](../guide/moving.md#the-wizard)
+in the desktop app or VS Code.
 
 ## Before you start
 
 - **`liftoff` is installed.**
 - **The Flyway project is committed to git**, so you can see exactly what LiftOff adds.
-- You know **each database's current Flyway version**: `flyway info` shows it.
 
 The example project has environments `development`, `shadow`, `test` and `production`, scripts
 `V1`–`V3` and a repeatable `R__customer_totals.sql`, and a `${tableOwner}` placeholder.
@@ -55,10 +55,8 @@ Converted …/flyway.toml into …/liftoff.toml
   note: flyway_schema_history is left out of comparisons (a filter in liftoff.toml), so no migration creates or drops it
   not converted: baselineOnMigrate = true: use `liftoff baseline` once per database instead
   not converted: validateOnMigrate = true: a per-run option in LiftOff; pass it on the command line
-Next, per database that already ran the scripts: liftoff -e <environment> baseline --version <the latest version it ran>
+Next, per database: liftoff -e <environment> import-flyway-history --table flyway_schema_history
 ```
-
-On PostgreSQL the last line points at `import-flyway-history` instead.
 
 What you get:
 
@@ -75,7 +73,7 @@ Review `liftoff.toml` and commit it.
 
 LiftOff keeps its own history table, `liftoff_schema_history`, next to Flyway's.
 
-**On PostgreSQL**, copy Flyway's history once per database:
+Copy Flyway's history once per database:
 
 ```sh
 liftoff -e production import-flyway-history
@@ -86,24 +84,11 @@ liftoff -e test import-flyway-history
 It refuses if a script was edited after it ran; `--accept-edited` imports anyway with the current
 checksums.
 
-**On SQL Server**, copying the history is not supported yet. Mark each database at its Flyway
-version instead:
-
-```sh
-liftoff -e production baseline --version 3 --description "from Flyway"
-liftoff -e development baseline --version 3 --description "from Flyway"
-liftoff -e test baseline --version 2 --description "from Flyway"
-```
-
-```
-production is now at baseline 3
-```
-
 ```sh
 liftoff -e production info
 ```
 
-shows V1–V3 as `belowbaseline` (never run again there) and the repeatable script pending.
+shows V1–V3 and the repeatable script as applied, with the dates from Flyway.
 
 ## Step 4: carry on
 
@@ -112,8 +97,7 @@ liftoff -e test migrate
 ```
 
 runs V3 and the repeatable on test, with `${tableOwner}` replaced as before. On production and
-development, the first `migrate` runs only the repeatable script, once, since LiftOff has no
-record of it yet; that is harmless when it is written to run again (`CREATE OR ALTER`).
+development there is nothing left to run.
 
 From now on, the everyday loop of [tutorial 1](01-new-project-cli.md) applies. Change
 development, then:
@@ -146,8 +130,7 @@ listed in `diff`, and never touched.
 | --- | --- |
 | look before converting | `liftoff init --from-flyway --preview` |
 | convert the settings | `liftoff init --from-flyway` |
-| the history, PostgreSQL | `liftoff -e <env> import-flyway-history` |
-| the history, SQL Server | `liftoff -e <env> baseline --version <n>` |
+| the history | `liftoff -e <env> import-flyway-history` |
 | carry on | `liftoff diff`, `generate`, `migrate` |
 
 More detail: [Moving from Flyway](../guide/flyway.md).

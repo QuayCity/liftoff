@@ -5,6 +5,19 @@ workflow publishes that section as the release notes (the desktop app shows them
 What's new) and refuses a tag without one. Keep each list item on one line, and use only
 headings, list items and bold: the app shows nothing else.
 
+## 0.10.0
+
+### New
+- **A wizard to move from another tool**, in the desktop app (Move to LiftOff…) and VS Code (Move from Another Tool): choose the old project and a new folder, see every old script next to the new one and what does not carry over, check the result against your databases, and only then make the project. The old project is only read.
+- **Keep your scripts from Flyway, Liquibase (changelogs in SQL), Atlas, DbUp, golang-migrate and dbmate**, with the record of what ran on each database, so nothing runs twice. Every other tool gets a new start: one script with everything a database has now.
+- **LiftOff proves it first**: it builds the scripts on a scratch database and compares that with your database. A database that differs is only recorded when you say so.
+- **A new project gets its own folder**: the wizard and New Project look in the folder you choose, and warn when another project, another tool or other files are there.
+- **The same on the command line**: liftoff import, liftoff import-history, and liftoff init --check.
+- **Flyway's history can be copied on every database**, not only on PostgreSQL.
+
+### Changed
+- **Opening a Flyway folder in the desktop app now offers the wizard**, which makes the project in a new folder. To convert the settings in the same folder, use liftoff init --from-flyway. In VS Code, Import Flyway Project is replaced by Move from Another Tool.
+
 ## 0.9.0
 
 ### New

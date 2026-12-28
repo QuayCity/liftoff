@@ -8,12 +8,13 @@ says how to get it.
 
 ## The start page
 
-![The start page: Start a project with New project…, Open a project with Open folder…, Try the sample with Create sample…, and the Recent projects with Overview of all projects; a project whose folder is gone says Folder not found, with Remove.](../images/start.png)
+![The start page: Start a project with New project…, Open a project with Open folder…, Move from another tool with Move to LiftOff…, Try the sample with Create sample…, and the Recent projects with Overview of all projects; a project whose folder is gone says Folder not found, with Remove.](../images/start.png)
 
 | button | does |
 | --- | --- |
-| **New project…** | pick an empty folder, a project name and the database engine (PostgreSQL, SQL Server, MySQL, Oracle or SQLite); writes `liftoff.toml`, `migrations/` and `schema-model/` |
-| **Open folder…** | open a folder with a `liftoff.toml`. A folder with a Flyway project offers **Convert settings…** instead (see [Moving from Flyway](flyway.md)) |
+| **New project…** | pick a folder (LiftOff warns when something else already uses it), a project name and the database engine (PostgreSQL, SQL Server, MySQL, Oracle or SQLite); writes `liftoff.toml`, `migrations/` and `schema-model/` |
+| **Open folder…** | open a folder with a `liftoff.toml`. A folder with a project of another migration tool offers to move it |
+| **Move to LiftOff…** | the wizard that takes over a project of Flyway, Liquibase, Atlas, DbUp and others, in a new folder (see [Moving from another tool](moving.md#the-wizard)) |
 | **Create sample…** | a small sample shop project to look around in |
 | **Recent** | projects opened before; **Remove** takes one off the list (the folder stays) |
 | **Overview of all projects** | the [Overview](#overview) of every recent project at once, each with an **Open** button. It connects to all their databases, so it only reads them when you ask |
@@ -118,7 +119,7 @@ the commands:
 | **Repair history** | `repair` |
 | **Undo latest** | runs the undo script of the latest migration |
 | **Baseline…** | for a database without history: mark it as being at a version |
-| **Import Flyway history…** | for a database with Flyway history (PostgreSQL) |
+| **Import Flyway history…** | for a database with Flyway history |
 | **Adopt as B0001** | for a project without scripts: capture this database as the baseline (see [Existing databases](existing-databases.md)) |
 | **Clean…** | erase the database; only for scratch databases and environments with `allow_clean` |
 | **Capture as script…**, **Capture as baseline script…** | write the whole database as a script |
