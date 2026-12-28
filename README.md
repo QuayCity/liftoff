@@ -141,12 +141,13 @@ becomes `B0001` again, and each existing database goes through the same check on
 
 ## Questions
 
-**I already use Flyway. Can I bring my project?** Yes. `liftoff init --from-flyway` converts
-`flyway.toml` / `flyway.conf` (the originals stay), the scripts keep their names and checksums,
-Flyway-style `-key=value` options are accepted, and `import-flyway-history` copies an existing
-`flyway_schema_history` table once (PostgreSQL; on the other engines, baseline instead).
+**I already use another migration tool. Can I move?** Yes, and your data and tables stay as they
+are. `liftoff -e prod adopt` makes one starting script from the database you have, whichever tool built
+it. If your migrations are SQL files, you can keep them too. The guide has the steps for
+[Alembic, Atlas, Bytebase, DbUp, dbmate, EF Core, golang-migrate, Liquibase, pgroll and SQL database
+projects](docs/guide/moving.md), and [Flyway](docs/guide/flyway.md).
 
-**My database was never under a migration tool.** `liftoff -e prod adopt`, as above.
+**My database was never under a migration tool.** `liftoff -e prod adopt` works there as well.
 
 **What does generating or comparing need?** A scratch database: an empty database on any server
 you have, which LiftOff rebuilds from your scripts to compare against. `liftoff create-scratch`
@@ -190,9 +191,9 @@ Each includes everything it needs. Then follow the [quick start](#quick-start) o
 
 ## Not affiliated
 
-LiftOff is an independent project, written from scratch. It is not affiliated with or endorsed by
-Redgate Software. Flyway is a trademark of Red Gate Software Ltd; it is named here only to say
-which projects LiftOff can read.
+LiftOff is an independent project, written from scratch. It is not affiliated with or endorsed by the
+makers of the other tools named here. Those names are trademarks of their owners (Flyway of Red
+Gate Software Ltd, for example), and are used only to say which projects you can move to LiftOff.
 
 ## Licence
 
