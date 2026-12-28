@@ -12,17 +12,18 @@ export type NewProjectAnswers = {
   engine?: 'postgresql' | 'sqlserver' | 'mysql' | 'oracle' | 'sqlite'
   sample?: boolean
   name?: string
+  /** use the folder although something else uses it (tests) */
+  useFolder?: boolean
 }
+
+/** `liftoff init --check` */
+type FolderCheck = { state: 'ok' | 'warn' | 'stop'; findings: { message: string; files: string[] }[] }
 
 const title = (n: number) => `New LiftOff project (${n}/3)`
 
 export async function newProject(lo: Liftoff, answers: NewProjectAnswers = {}): Promise<string | undefined> {
-  const folder = answers.folder ?? (await pickFolder())
+  const folder = await freeFolder(lo, answers)
   if (!folder) return undefined
-  if (fs.existsSync(path.join(folder, 'liftoff.toml'))) {
-    void vscode.window.showInformationMessage(`${folder} already has a LiftOff project.`)
-    return undefined
-  }
 
   const engine =
     answers.engine ??
@@ -90,15 +91,37 @@ export async function newProject(lo: Liftoff, answers: NewProjectAnswers = {}): 
   return file
 }
 
+/** The folder for the project: always asked, and asked again when something else uses it. */
+async function freeFolder(lo: Liftoff, answers: NewProjectAnswers): Promise<string | undefined> {
+  for (;;) {
+    const folder = answers.folder ?? (await pickFolder())
+    if (!folder) return undefined
+    let check: FolderCheck
+    try {
+      check = await lo.runIn<FolderCheck>(folder, ['init', '--check'])
+    } catch (e) {
+      void vscode.window.showErrorMessage(e instanceof Error ? e.message : String(e))
+      return undefined
+    }
+    if (check.state === 'ok' || (check.state === 'warn' && answers.useFolder)) return folder
+    if (answers.folder) return undefined
+    const other = 'Choose Another Folder'
+    const anyway = 'Use This Folder Anyway'
+    const detail = [folder, ...check.findings.map((f) => (f.files.length ? `${f.message} (${f.files.join(', ')})` : f.message))].join('\n\n')
+    const pick = await vscode.window.showWarningMessage(check.state === 'stop' ? 'The project cannot go here' : 'This folder is already used', { modal: true, detail }, other, ...(check.state === 'warn' ? [anyway] : []))
+    if (pick === anyway) return folder
+    if (pick !== other) return undefined
+  }
+}
+
 async function pickFolder(): Promise<string | undefined> {
   const folders = vscode.workspace.workspaceFolders ?? []
-  if (folders.length === 1) return folders[0].uri.fsPath
-  if (folders.length > 1) {
+  if (folders.length) {
     const pick = await vscode.window.showQuickPick(
-      folders.map((f) => ({ label: f.name, description: f.uri.fsPath, dir: f.uri.fsPath })),
-      { title: 'New LiftOff project', placeHolder: 'In which folder?' },
+      [...folders.map((f) => ({ label: f.name, description: f.uri.fsPath, dir: f.uri.fsPath as string | undefined })), { label: '$(folder-opened) Another folder…', description: '', dir: undefined }],
+      { title: 'New LiftOff project', placeHolder: 'In which folder?', ignoreFocusOut: true },
     )
-    return pick?.dir
+    if (!pick || pick.dir) return pick?.dir
   }
   const chosen = await vscode.window.showOpenDialog({ canSelectFolders: true, canSelectFiles: false, openLabel: 'Create the project here', title: 'Folder for the new LiftOff project' })
   return chosen?.[0]?.fsPath

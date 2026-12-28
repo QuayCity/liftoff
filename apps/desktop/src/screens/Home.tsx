@@ -1,7 +1,7 @@
 // S01 start page + S02 new project dialog.
-import { ArrowLeft, FlaskConical, FolderOpen, FolderPlus, History, LayoutDashboard } from 'lucide-react'
+import { ArrowLeft, FlaskConical, FolderOpen, FolderPlus, History, LayoutDashboard, Route } from 'lucide-react'
 import { useEffect, useState } from 'react'
-import { api, type Engine, errorText, isErrorReport, type ConvertReport, type Project, type Recent } from '../api'
+import { api, type Engine, errorText, isErrorReport, type Project, type Recent } from '../api'
 import { Button, Field, Input, RadioGroup, Select } from '../ui/controls'
 import { Card, EmptyState, InlineAlert, Spinner } from '../ui/display'
 import logo from '../assets/logo.svg'
@@ -9,37 +9,16 @@ import { Dialog } from '../ui/overlays'
 import { ThemeToggle } from '../ui/theme'
 import { AppSettingsButton, UpdateButton } from '../ui/update'
 import { AboutButton } from '../ui/about'
+import { FolderAnswer, useFolderCheck } from './Move'
 import { Overview } from './Overview'
 
-function ConvertSummary({ r }: { r: ConvertReport }) {
-  return (
-    <div className="flex flex-col gap-3 text-sm">
-      <dl className="grid grid-cols-[9rem_1fr] gap-y-1">
-        <dt className="text-muted">From</dt><dd className="truncate font-mono" title={r.source}>{r.source}</dd>
-        <dt className="text-muted">Environments</dt><dd>{r.environments.length ? r.environments.join(', ') : 'none'}</dd>
-        <dt className="text-muted">Scripts folder</dt><dd className="font-mono">{r.migrations}</dd>
-        <dt className="text-muted">Schemas</dt><dd className="font-mono">{r.schemas.join(', ')}</dd>
-      </dl>
-      {r.notes.map((n) => <InlineAlert key={n} tone="info" title="Note">{n}</InlineAlert>)}
-      {r.not_converted.length > 0 && (
-        <InlineAlert tone="warning" title={`${r.not_converted.length} setting${r.not_converted.length === 1 ? '' : 's'} not carried over`}>
-          <ul className="mt-1 list-disc space-y-0.5 pl-5">{r.not_converted.map((n) => <li key={n}>{n}</li>)}</ul>
-        </InlineAlert>
-      )}
-      <p className="text-muted">Next: on each environment, use Import Flyway history so scripts that already ran are not run again.</p>
-    </div>
-  )
-}
-
-export function Home({ onOpen }: { onOpen: (p: Project) => void }) {
+export function Home({ onOpen, onMove }: { onOpen: (p: Project) => void; onMove: (from?: string) => void }) {
   const [recent, setRecent] = useState<Recent[] | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [opening, setOpening] = useState<string | null>(null)
   const [creating, setCreating] = useState(false)
-  // A folder with flyway.toml / flyway.conf but no liftoff.toml: offer the conversion.
-  const [flywayFolder, setFlywayFolder] = useState<string | null>(null)
-  const [converting, setConverting] = useState(false)
-  const [converted, setConverted] = useState<{ report: ConvertReport; project: Project } | null>(null)
+  // A folder with the project of another migration tool: offer to move it.
+  const [other, setOther] = useState<{ folder: string; message: string } | null>(null)
   // Every recent project's environments side by side; connects to all their databases, so on request.
   const [all, setAll] = useState(false)
 
@@ -48,11 +27,11 @@ export function Home({ onOpen }: { onOpen: (p: Project) => void }) {
   const open = async (path: string) => {
     setOpening(path)
     setError(null)
-    setFlywayFolder(null)
+    setOther(null)
     try {
       onOpen(await api.projectOpen(path))
     } catch (e) {
-      if (isErrorReport(e) && e.code === 'LIFTOFF_FLYWAY_PROJECT') setFlywayFolder(path)
+      if (isErrorReport(e) && e.code === 'LIFTOFF_OTHER_TOOL') setOther({ folder: path, message: e.message })
       else setError(errorText(e))
     } finally {
       setOpening(null)
@@ -106,7 +85,7 @@ export function Home({ onOpen }: { onOpen: (p: Project) => void }) {
         <div className="ml-auto flex items-center gap-2 self-start"><UpdateButton /><AboutButton /><ThemeToggle /><AppSettingsButton /></div>
       </header>
 
-      <div className="grid grid-cols-3 gap-4">
+      <div className="grid grid-cols-2 gap-4">
         <Card className="flex flex-col items-start gap-3 p-5">
           <FolderPlus aria-hidden className="size-6 text-accent" />
           <div>
@@ -124,6 +103,14 @@ export function Home({ onOpen }: { onOpen: (p: Project) => void }) {
           <Button onClick={pick} loading={opening !== null && opening !== 'sample' && !recent?.some((r) => r.path === opening)}>Open folder…</Button>
         </Card>
         <Card className="flex flex-col items-start gap-3 p-5">
+          <Route aria-hidden className="size-6 text-accent" />
+          <div>
+            <h2 className="text-lg">Move from another tool</h2>
+            <p className="text-sm text-muted">Take over a project, step by step. You see what will happen before anything is written.</p>
+          </div>
+          <Button onClick={() => onMove()}>Move to LiftOff…</Button>
+        </Card>
+        <Card className="flex flex-col items-start gap-3 p-5">
           <FlaskConical aria-hidden className="size-6 text-accent" />
           <div>
             <h2 className="text-lg">Try the sample</h2>
@@ -134,20 +121,9 @@ export function Home({ onOpen }: { onOpen: (p: Project) => void }) {
       </div>
 
       {error && <InlineAlert tone="danger" title="Couldn't open the project">{error}</InlineAlert>}
-      {flywayFolder && (
-        <InlineAlert tone="info" title="This folder has a Flyway project"
-          action={<Button size="sm" variant="primary" loading={converting} onClick={async () => {
-            setConverting(true)
-            try {
-              setConverted(await api.convertFlyway(flywayFolder))
-              setFlywayFolder(null)
-            } catch (e) {
-              setError(errorText(e))
-            } finally {
-              setConverting(false)
-            }
-          }}>Convert settings…</Button>}>
-          LiftOff can read its settings and write a liftoff.toml next to them. The Flyway files stay as they are.
+      {other && (
+        <InlineAlert tone="info" title={other.message.split('. ')[0]} action={<Button size="sm" variant="primary" onClick={() => onMove(other.folder)}>Move it…</Button>}>
+          {other.message.split('. ').slice(1).join('. ')} The old project stays as it is.
         </InlineAlert>
       )}
 
@@ -187,11 +163,6 @@ export function Home({ onOpen }: { onOpen: (p: Project) => void }) {
         </Card>
       </section>
 
-      <Dialog open={!!converted} onOpenChange={(o) => !o && setConverted(null)} size="lg" title="Flyway settings converted"
-        description={converted?.report.written}
-        footer={<Button variant="primary" onClick={() => converted && onOpen(converted.project)}>Open project</Button>}>
-        {converted && <ConvertSummary r={converted.report} />}
-      </Dialog>
       <NewProjectDialog open={creating} onOpenChange={setCreating} onCreated={onOpen} />
     </main>
   )
@@ -205,6 +176,7 @@ function NewProjectDialog({ open, onOpenChange, onCreated }: { open: boolean; on
   const [error, setError] = useState<string | null>(null)
   const [touched, setTouched] = useState(false)
 
+  const check = useFolderCheck(folder)
   const nameError = touched && !name.trim() ? 'Give the project a name.' : undefined
   const folderError = touched && !folder ? 'Choose where the project lives.' : undefined
 
@@ -217,7 +189,7 @@ function NewProjectDialog({ open, onOpenChange, onCreated }: { open: boolean; on
   }
   const create = async () => {
     setTouched(true)
-    if (!name.trim() || !folder) return
+    if (!name.trim() || !folder || !check.ok) return
     setBusy(true)
     setError(null)
     try {
@@ -238,7 +210,7 @@ function NewProjectDialog({ open, onOpenChange, onCreated }: { open: boolean; on
       description="Creates liftoff.toml, a migrations folder and a schema-model folder."
       dirty={!!(name || folder)}
       submitting={busy}
-      footer={<><Button onClick={() => onOpenChange(false)} disabled={busy}>Cancel</Button><Button variant="primary" loading={busy} onClick={create}>Create project</Button></>}
+      footer={<><Button onClick={() => onOpenChange(false)} disabled={busy}>Cancel</Button><Button variant="primary" loading={busy} disabled={!!folder && !check.ok} onClick={create}>Create project</Button></>}
     >
       <form className="flex flex-col gap-4" onSubmit={(e) => { e.preventDefault(); create() }}>
         <Field label="Folder" error={folderError} help="Usually the root of the repository that holds your database code.">
@@ -249,8 +221,9 @@ function NewProjectDialog({ open, onOpenChange, onCreated }: { open: boolean; on
             </div>
           )}
         </Field>
+        {check.check?.state !== 'ok' && <FolderAnswer f={check} onChoose={choose} onUse={setFolder} />}
         <Field label="Project name" error={nameError}>{(a) => <Input {...a} value={name} onChange={(e) => setName(e.target.value)} maxLength={80} />}</Field>
-        <Field label="Database engine" help={engine === 'sqlserver' ? 'Uses the dbo schema. Importing Flyway history is not available for SQL Server yet; baseline instead.' : engine === 'mysql' ? 'Manages the database each environment\'s URL names. MySQL commits DDL at once, so a script that fails part-way is not rolled back.' : engine === 'oracle' ? 'Manages the schema of the user each environment signs in as. Oracle commits DDL at once, so a script that fails part-way is not rolled back.' : engine === 'sqlite' ? 'Database files on this computer: nothing to install or start.' : undefined}>
+        <Field label="Database engine" help={engine === 'sqlserver' ? 'Uses the dbo schema.' : engine === 'mysql' ? 'Manages the database each environment\'s URL names. MySQL commits DDL at once, so a script that fails part-way is not rolled back.' : engine === 'oracle' ? 'Manages the schema of the user each environment signs in as. Oracle commits DDL at once, so a script that fails part-way is not rolled back.' : engine === 'sqlite' ? 'Database files on this computer: nothing to install or start.' : undefined}>
           {(a) => (
             <Select {...a} value={engine} onChange={(e) => setEngine(e.target.value as Engine)}>
               <option value="postgresql">PostgreSQL</option>

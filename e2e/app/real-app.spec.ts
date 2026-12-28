@@ -8,6 +8,7 @@ import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { fileURLToPath } from 'node:url'
 import { expectNoA11yViolations, watchConsole, withoutSavedTabs } from '../helpers'
 
@@ -361,6 +362,60 @@ test('F21-H3 rules in the real app: a severity and an own rule are written to li
   expect(toml).toContain('id = "no-cascade"')
   await page.getByRole('button', { name: 'Check every script' }).click()
   await expect(page.getByRole('alert').or(page.getByRole('status')).filter({ hasText: /scripts?/ }).first()).toBeVisible()
+})
+
+test('F23-H6 move a project from another tool in the real app: preview, check, project, history', async () => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'liftoff-move-')))
+  const old = path.join(dir, 'old')
+  const to = path.join(dir, 'new')
+  const file = path.join(dir, 'shop.db')
+  fs.mkdirSync(path.join(old, 'db/migrations'), { recursive: true })
+  fs.writeFileSync(path.join(old, '.env'), `DATABASE_URL=sqlite:${file.replaceAll('\\', '/')}\n`)
+  fs.writeFileSync(path.join(old, 'db/migrations/1_a.sql'), '-- migrate:up\ncreate table a (id integer);\n-- migrate:down\ndrop table a;\n')
+  fs.writeFileSync(path.join(old, 'db/migrations/2_b.sql'), '-- migrate:up\ncreate table b (id integer);\n')
+  const db = new DatabaseSync(file)
+  db.exec("create table a (id integer); create table schema_migrations (version text); insert into schema_migrations values ('1')")
+
+  const next = page.getByRole('button', { name: 'Next', exact: true })
+  await page.getByRole('button', { name: 'Open another project' }).click()
+  await page.getByRole('button', { name: 'Move to LiftOff…' }).click()
+  await page.getByLabel('Folder of the old project').fill(old)
+  await expect(page.getByRole('strong').filter({ hasText: 'dbmate' })).toBeVisible()
+  await next.click()
+  // The folder of the old project gives a warning; a new one does not.
+  await page.getByLabel('Folder for the new project').fill(old)
+  await expect(page.getByRole('alert')).toContainText('already used')
+  await expect(next).toBeDisabled()
+  await page.getByLabel('Folder for the new project').fill(to)
+  await expect(page.getByText('This folder is free')).toBeVisible()
+  await next.click()
+  await expect(page.getByRole('radio', { name: 'Keep the scripts (2)' })).toBeChecked()
+  await next.click()
+  await page.getByRole('button', { name: 'Create it' }).click()
+  await expect(page.getByLabel('Scratch connection URL')).toHaveValue(/_scratch/)
+  await next.click()
+  await expect(page.getByRole('button', { name: /V1__a\.sql/ })).toBeVisible()
+  await next.click()
+  await page.getByRole('button', { name: 'Check the databases' }).click()
+  await expect(page.getByText('This database is what its scripts build')).toBeVisible()
+  await next.click()
+  expect(fs.existsSync(to)).toBe(false)
+  await page.getByRole('button', { name: 'Create the project' }).click()
+  await page.getByRole('button', { name: /^Record / }).click()
+  // Production is asked for by itself.
+  const dialog = page.getByRole('alertdialog')
+  await expect(dialog.or(page.getByText('Every database is recorded'))).toBeVisible()
+  if (await dialog.isVisible()) {
+    await dialog.getByRole('textbox').fill((await dialog.locator('code').textContent())!)
+    await dialog.getByRole('button', { name: 'Record', exact: true }).click()
+  }
+  await page.getByRole('button', { name: 'Finish the move' }).click()
+  await expect(page.getByRole('button', { name: 'Finish the move' })).toHaveCount(0)
+  expect(fs.existsSync(path.join(to, 'liftoff.move.json'))).toBe(false)
+  expect(db.prepare('select script from liftoff_schema_history').all().map((r) => r.script)).toEqual(['V1__a.sql'])
+  await page.getByRole('button', { name: 'Open the project' }).click()
+  await expect(page.getByRole('navigation', { name: 'Workspaces' })).toBeVisible()
+  db.close()
 })
 
 test('X-CONSOLE no console errors in the real app', async () => {

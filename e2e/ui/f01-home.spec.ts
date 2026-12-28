@@ -1,4 +1,4 @@
-// F01 create/open a project, F12 open a Flyway folder. Browser preview with seeded data.
+// F01 create/open a project. Browser preview with seeded data.
 import { expect, test } from '@playwright/test'
 import { expectNoA11yViolations, watchConsole } from '../helpers'
 
@@ -284,18 +284,6 @@ test.describe('F01 Home and projects', () => {
     await page.keyboard.press('Escape')
     await expect(page.getByRole('dialog')).toHaveCount(0)
     await expect(trigger).toBeFocused()
-  })
-
-  test('F12-H1 a Flyway folder is offered for conversion, then opens', async ({ page }) => {
-    await page.getByRole('button', { name: 'legacy-flyway' }).click()
-    await expect(page.getByRole('status').filter({ hasText: 'This folder has a Flyway project' })).toBeVisible()
-    await page.getByRole('button', { name: 'Convert settings…' }).click()
-    const dialog = page.getByRole('dialog', { name: 'Flyway settings converted' })
-    await expect(dialog.getByText('2 settings not carried over')).toBeVisible()
-    await expect(dialog.getByText(/placeholders are not supported/)).toBeVisible()
-    await expectNoA11yViolations(page, 'Flyway conversion summary')
-    await dialog.getByRole('button', { name: 'Open project' }).click()
-    await expect(page.getByRole('button', { name: 'legacy-flyway', exact: true })).toBeVisible()
   })
 
   test('X-A11Y Home', async ({ page }) => {
