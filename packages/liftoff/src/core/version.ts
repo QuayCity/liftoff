@@ -1,5 +1,7 @@
-/** This LiftOff's version; the release workflow checks it against the tag and the package.json files. */
-export const VERSION = '0.10.2'
+import pkg from '../../package.json' with { type: 'json' }
+
+/** This LiftOff's version. `node scripts/set-version.mjs` sets it; the release workflow checks it against the tag. */
+export const VERSION: string = pkg.version
 
 const release = `https://github.com/QuayCity/liftoff/releases/download/v${VERSION}`
 
