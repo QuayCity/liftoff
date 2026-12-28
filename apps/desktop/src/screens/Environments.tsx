@@ -221,7 +221,7 @@ export function Environments({ project, onProject }: { project: Project; onProje
       name: e.name,
       role: roleLabel[e.role],
       status: !st || st.loading ? 'checking' : st.error ? 'unreachable' : 'ok',
-      pending: info.filter((i) => i.state === 'pending' || i.state === 'outdated').length,
+      pending: info.filter((i) => i.state === 'pending' || i.state === 'outdated' || i.state === 'runs_first').length,
       lastRun: last ? { when: relative(last), at: local(last), failed: lastFailed } : undefined,
       drift: e.name in drift ? (drift[e.name] ? 'detected' : 'none') : undefined,
     }
@@ -305,7 +305,7 @@ export function Environments({ project, onProject }: { project: Project; onProje
                       </span>
                     ),
                   },
-                  { header: 'State', cell: (r) => <span className="inline-flex items-center gap-2"><StatePill state={pillState(r.state)} />{r.checksum_mismatch && <span className="text-xs text-danger">changed after it ran</span>}{r.for !== undefined && <span className="text-xs text-muted">for {r.for}</span>}</span> },
+                  { header: 'State', cell: (r) => <span className="inline-flex items-center gap-2"><StatePill state={pillState(r.state)} />{r.checksum_mismatch && <span className="text-xs text-danger">changed after it ran</span>}{r.for !== undefined && <span className="text-xs text-muted">for {r.for}</span>}{r.state === 'runs_first' && <span className="text-xs text-muted">baseline: a database without history starts here</span>}{r.state === 'not_needed' && <span className="text-xs text-muted">baseline: only for empty databases</span>}</span> },
                   { header: 'Ran on', cell: (r) => local(r.installed_on), className: 'text-muted whitespace-nowrap' },
                   { header: 'Took', cell: (r) => (r.execution_time_ms != null ? `${r.execution_time_ms} ms` : '—'), className: 'text-right tabular-nums' },
                   {

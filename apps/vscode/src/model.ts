@@ -43,6 +43,8 @@ export type State =
   | 'future'
   | 'excluded'
   | 'skipped'
+  | 'runs_first'
+  | 'not_needed'
 
 /** One row of `liftoff info` */
 export type MigrationInfo = {
@@ -130,6 +132,8 @@ export const stateText: Record<State, string> = {
   future: 'applied, newer than these files',
   excluded: 'not for this environment',
   skipped: 'skipped: its condition did not hold',
+  runs_first: 'baseline: runs first, as this database has no history',
+  not_needed: 'baseline: only for empty databases',
 }
 
 /** Codicon names (https://code.visualstudio.com/api/references/icons-in-labels). */
@@ -145,12 +149,14 @@ export const stateIcon: Record<State, string> = {
   future: 'arrow-up',
   excluded: 'eye-closed',
   skipped: 'debug-step-over',
+  runs_first: 'milestone',
+  not_needed: 'circle-slash',
 }
 
 /** "2 pending", "up to date", "1 failed, 3 pending" */
 export function summary(infos: MigrationInfo[]): string {
   const failed = infos.filter((i) => i.state === 'failed').length
-  const pending = infos.filter((i) => i.state === 'pending' || i.state === 'outdated').length
+  const pending = infos.filter((i) => i.state === 'pending' || i.state === 'outdated' || i.state === 'runs_first').length
   const parts: string[] = []
   if (failed) parts.push(`${failed} failed`)
   if (pending) parts.push(`${pending} pending`)

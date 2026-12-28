@@ -33,7 +33,7 @@ export type Project = {
 export type Recent = { name: string; path: string; exists: boolean }
 export type EnvInput = { url: string; user: string | null; password: string | null; role: Role; allow_clean: boolean }
 export type ServerInfo = { version: string; user: string; database: string; /** e.g. the connection is not encrypted */ warning?: string }
-export type State = 'pending' | 'applied' | 'failed' | 'outdated' | 'ignored' | 'below_baseline' | 'missing' | 'baseline' | 'future' | 'excluded' | 'skipped'
+export type State = 'pending' | 'applied' | 'failed' | 'outdated' | 'ignored' | 'below_baseline' | 'missing' | 'baseline' | 'future' | 'excluded' | 'skipped' | 'runs_first' | 'not_needed'
 export type MigrationInfo = {
   kind: 'versioned' | 'repeatable' | 'undo' | 'baseline'; version: string | null; description: string; script: string
   state: State; installed_on: string | null; execution_time_ms: number | null; checksum_mismatch: boolean
@@ -516,6 +516,10 @@ const fakeMoved = new Set<string>()
 const fakeProject = (): Project => ({ ...fake.project, moving: new URLSearchParams(location.search).has('moving') ? { tool: 'liquibase', name: 'Liquibase' } : null, has_scripts: !new URLSearchParams(location.search).has('noscripts'), notes: new URLSearchParams(location.search).has('nearlimit') ? ['the scripts have reached version 9991; rebaseline with a restart (liftoff rebaseline --restart) so the numbering starts again at 0001'] : [], misnamed: new URLSearchParams(location.search).has('misnamed') ? "not run, as the name is not a migration's: V3_typo.sql. Names look like V0001__add_orders.sql (capital V, two underscores), R__view.sql, U0001__add_orders.sql or after-migrate.sql" : null })
 const fakeSample = (folder: string): Project => ({ ...fakeProject(), root: `${folder}/liftoff-sample`, name: 'shop-sample', environments: [] })
 const fakeInfo = (env: string): MigrationInfo[] => [
+  // ?baseline=1: a project with a baseline script; a database without history starts from it.
+  ...(preview.has('baseline')
+    ? [{ kind: 'baseline', version: '0000', description: 'baseline', script: 'B0000__baseline.sql', state: fake.applied[env] ? 'not_needed' : 'runs_first', installed_on: null, execution_time_ms: null, checksum_mismatch: false } satisfies MigrationInfo]
+    : []),
   ...fake.scripts.map(([version, description], i): MigrationInfo => {
     const done = i < (fake.applied[env] ?? 0)
     return {

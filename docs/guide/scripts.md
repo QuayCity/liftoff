@@ -256,7 +256,8 @@ the run ends.
 
 `B0003__baseline.sql` holds the whole schema as of version 3. On an **empty** database,
 `migrate` runs the latest baseline script instead of every script up to its version, then
-continues with `V0004`. A database that already ran `V0001`–`V0003` skips it.
+continues with `V0004`. A database that already ran `V0001`–`V0003` skips it. The list of migrations
+shows which: **runs first** or **not needed**.
 
 Baseline scripts are written for you:
 

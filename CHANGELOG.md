@@ -5,6 +5,16 @@ workflow publishes that section as the release notes (the desktop app shows them
 What's new) and refuses a tag without one. Keep each list item on one line, and use only
 headings, list items and bold: the app shows nothing else.
 
+## 0.10.2
+
+### New
+
+- The list of migrations shows baseline scripts, in the command line, the desktop app and VS Code: "runs first" on a database without history, "not needed" on a database that did not start from it. Until now they only showed after they were recorded.
+
+### Fixed
+
+- The overview shows the version of a database that has only been marked with a baseline; it said "empty".
+
 ## 0.10.1
 
 ### Fixed

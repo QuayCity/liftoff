@@ -32,6 +32,10 @@ export type State =
   | 'excluded'
   /** its `-- liftoff:require` did not hold and it says to skip; only `--only` runs it later */
   | 'skipped'
+  /** a baseline script (only in `listed`): a database without history starts from it */
+  | 'runs_first'
+  /** a baseline script this database did not start from (only in `listed`) */
+  | 'not_needed'
 
 export type MigrationInfo = {
   kind: Kind
@@ -172,6 +176,18 @@ export function compute(scripts: Script[], allRows: HistoryRow[], env?: Target):
   return out
 }
 
+/** `compute`, for people: with the baseline scripts, which it leaves out as they are not run like the others. */
+export function listed(scripts: Script[], rows: HistoryRow[], env?: Target): MigrationInfo[] {
+  const out = compute(scripts, rows, env)
+  const first = rows.length ? pendingRestart(scripts, rows) : baselineScript(scripts, undefined)
+  for (const s of scripts) {
+    if (s.kind !== 'baseline' || out.some((i) => i.kind === 'baseline' && i.script === s.fileName)) continue
+    const at = out.findIndex((i) => i.version === null || compareVersions(parseVersion(i.version), s.version) >= 0)
+    out.splice(at < 0 ? out.length : at, 0, { kind: 'baseline', version: s.version!.text, description: s.description, script: s.fileName, state: s === first ? 'runs_first' : 'not_needed', ...timing(undefined), checksum_mismatch: false })
+  }
+  return out
+}
+
 const marksOf = (s: Script): Pick<MigrationInfo, 'for' | 'topics'> => ({ ...(s.for !== undefined && { for: s.for }), ...(s.topics && { topics: s.topics }) })
 
 /** The environment whose `-- liftoff:for` rules apply: `as` (a scratch rebuild for another environment), else itself. */
@@ -199,7 +215,7 @@ export function encodingNoteFor(cfg: Config, scripts: Script[], callbacks: Callb
 export async function info(cfg: Config, envName: string | undefined, log: Log = quiet): Promise<MigrationInfo[]> {
   const scripts = scan(cfg.migrationsDir())
   for (const n of [misnamedNote(cfg.migrationsDir()), encodingNoteFor(cfg, scripts)]) if (n) log('warn', n)
-  return withEnv(cfg, envName, log, async (c, name, env) => compute(scripts, await c.readHistory(cfg.historySchema(), cfg.project.history_table), targetOf(cfg, name, env)))
+  return withEnv(cfg, envName, log, async (c, name, env) => listed(scripts, await c.readHistory(cfg.historySchema(), cfg.project.history_table), targetOf(cfg, name, env)))
 }
 
 export type Applied = { script: string; version: string | null; execution_time_ms: number; transactional: boolean }
