@@ -126,6 +126,13 @@ export type ScratchCreated = { environment: string; database: string }
 export async function createScratch(cfg: Config, dev: string | undefined, envName: string): Promise<ScratchCreated> {
   const [devName, devEnv] = cfg.pickRole(dev, 'dev')
   if (cfg.environments.has(envName)) throw configError(`an environment named '${envName}' already exists`)
+  const { url, database } = await scratchNextTo(devName, devEnv)
+  saveEnvironment(cfg.root, envName, { url, user: devEnv.user, password: devEnv.password, role: 'scratch' as Role, allow_clean: true, placeholders: devEnv.placeholders }, false)
+  return { environment: envName, database }
+}
+
+/** Creates the empty database `<database>_scratch` next to this one, and returns its URL. */
+export async function scratchNextTo(devName: string, devEnv: Environment): Promise<{ url: string; database: string }> {
   const database = await using(open(devName, devEnv), async (c) => {
     const database = `${(await c.serverInfo()).database}_scratch`
     const taken = () => configError(`a database named ${database} already exists on ${devName}'s server; if it may be erased, add it as the scratch environment yourself`)
@@ -133,9 +140,7 @@ export async function createScratch(cfg: Config, dev: string | undefined, envNam
     await opsFor(c.engine)[1].createDatabase(c, database, taken, noRights)
     return database
   })
-  const url = opsFor(engineForUrl(devEnv.url).name)[1].withDatabase(devEnv.url, database)
-  saveEnvironment(cfg.root, envName, { url, user: devEnv.user, password: devEnv.password, role: 'scratch' as Role, allow_clean: true, placeholders: devEnv.placeholders }, false)
-  return { environment: envName, database }
+  return { url: opsFor(engineForUrl(devEnv.url).name)[1].withDatabase(devEnv.url, database), database }
 }
 
 export type Comparison = {

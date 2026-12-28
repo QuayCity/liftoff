@@ -8,7 +8,7 @@ import { anchored, defaultSchemas, redactUrl, splitPassword, type Engine, type F
 import { ENGINES, engineForUrl } from './db.ts'
 import { configError } from './errors.ts'
 import * as flyway from './flyway.ts'
-import { convertChangeSets, propertiesOf, readChangelog, slug, type NotCarried, type Planned } from './liquibase.ts'
+import { convertChangeSets, propertiesOf, readChangelog, readChangelogRoots, slug, type NotCarried, type Planned } from './liquibase.ts'
 import { callbackEvent, decode, parseName, parseVersion } from './migration.ts'
 import { toolById, walk, type ToolId } from './tools.ts'
 
@@ -19,6 +19,8 @@ export type ReadOptions = {
   engine?: Engine
   /** the old tool's table, when it has another name */
   table?: string
+  /** Liquibase: the changelog to start from, when there are more */
+  changelog?: string
   /** Liquibase: per environment, the contexts its updates ran with */
   contexts?: Record<string, string[]>
   /** DbUp: the values of `$name$` variables */
@@ -37,6 +39,8 @@ export type OldProject = {
   scripts: Planned[]
   not_carried: NotCarried[]
   notes: string[]
+  /** Liquibase: more than one changelog to start from, to choose one of */
+  changelogs: string[]
   /** Liquibase contexts to say the environments of */
   contexts: string[]
   /** DbUp variables to give a value */
@@ -48,7 +52,7 @@ export type OldProject = {
   start?: boolean
 }
 
-type Found = Partial<Pick<OldProject, 'engine' | 'schemas' | 'table' | 'scripts' | 'not_carried' | 'notes' | 'contexts' | 'variables' | 'placeholders' | 'filters' | 'connections'>>
+type Found = Partial<Pick<OldProject, 'engine' | 'schemas' | 'table' | 'scripts' | 'not_carried' | 'notes' | 'changelogs' | 'contexts' | 'variables' | 'placeholders' | 'filters' | 'connections'>>
 type Reader = (dir: string, files: string[], o: ReadOptions) => Found
 
 const text = (dir: string, f: string) => decode(fs.readFileSync(path.join(dir, f)), f).sql
@@ -78,13 +82,21 @@ export function readOld(tool: ToolId, from: string, o: ReadOptions = {}): OldPro
     scripts: f.scripts ?? [],
     not_carried: f.not_carried ?? [],
     notes: f.notes ?? [],
+    changelogs: f.changelogs ?? [],
     contexts: f.contexts ?? [],
     variables: f.variables ?? [],
     placeholders: f.placeholders ?? {},
     // Filters look at capitals, and the same tool writes its table in other ones per engine.
-    filters: f.filters ?? (pattern ? [...new Set([pattern, pattern.toLowerCase(), ...(tool === 'liquibase' ? [pattern.toUpperCase()] : [])])].map((p) => ({ action: 'exclude', object: 'table', pattern: p })) : []),
+    filters: f.filters ?? (pattern ? written(tool, engine, pattern).map((p) => ({ action: 'exclude', object: 'table', pattern: p })) : []),
     connections,
   }
+}
+
+/** How the tool's table is written on this engine. */
+function written(tool: ToolId, engine: Engine | undefined, p: string): string[] {
+  if (engine === 'postgresql' && (tool === 'dbup' || tool === 'liquibase')) return [p.toLowerCase()]
+  // MySQL on Windows makes the letters small, on Linux it does not.
+  return tool === 'liquibase' ? (engine === 'mysql' ? [p.toUpperCase(), p.toLowerCase()] : [p.toUpperCase()]) : [p]
 }
 
 /** A connection as other tools write it, as a LiftOff URL; undefined when it is not one, or has variables in it. */
@@ -233,8 +245,9 @@ const READERS: Partial<Record<ToolId, Reader>> = {
     const p = settings ? propertiesOf(text(dir, settings)) : {}
     const connections = connection('default', p.url, { user: p.username, password: p.password })
     const engine = o.engine ?? (connections.length ? engineForUrl(connections[0].url).id : undefined)
-    const log = readChangelog(dir)
-    const found: Found = { connections, contexts: log.contexts, placeholders: log.properties, notes: log.notes }
+    const log = readChangelog(dir, o.changelog)
+    const all = o.changelog ? readChangelogRoots(dir) : log.roots
+    const found: Found = { connections, changelogs: all.length > 1 ? all : [], contexts: log.contexts, placeholders: log.properties, notes: log.notes }
     if (log.unsupported.length) {
       const why = 'its changesets are not SQL, so there is nothing to keep yet. Take the new start, or let Liquibase write the SQL (see the guide)'
       return { ...found, not_carried: log.unsupported.map((what) => ({ what, why })) }

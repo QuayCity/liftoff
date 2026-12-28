@@ -21,6 +21,10 @@ import { versionsAfter } from '../core/renumber.ts'
 import * as diff from '../core/diff.ts'
 import { asLiftoffError, configError, driftError, undoError, LiftoffError, modelAheadError } from '../core/errors.ts'
 import * as flyway from '../core/flyway.ts'
+import { checkFolder } from '../core/folder.ts'
+import * as mv from '../core/move.ts'
+import { shown } from '../core/oldtools.ts'
+import { recognise, toolById, TOOLS } from '../core/tools.ts'
 import * as model from '../core/model.ts'
 import * as rules from '../core/rules.ts'
 import { VERSION } from '../core/version.ts'
@@ -157,8 +161,14 @@ const COMMANDS: Record<string, Command> = {
       role: { type: 'string', multiple: true, help: 'With --from-flyway: the role for an environment, e.g. live=prod (repeatable)', value: 'NAME=ROLE' },
       preview: { type: 'boolean', help: 'With --from-flyway: show what would be converted, and write nothing' },
       sample: { type: 'boolean', help: 'Start from a small sample shop project (an empty folder only)' },
+      check: { type: 'boolean', help: 'Only look at the folder: whether a project can go there, and what already uses it' },
     },
     async run(ctx, v) {
+      if (flag(v, 'check')) {
+        const c = checkFolder(path.resolve(ctx.root))
+        const text = c.findings.map((f) => `${c.state === 'stop' ? 'Not possible' : 'In use'}: ${f.message}${f.files.length ? ` (${f.files.join(', ')})` : ''}`)
+        return [c, [...(text.length ? text : [`${c.path} is free`]), ...(c.suggestion ? [`A free folder: ${c.suggestion}`] : [])].join('\n')]
+      }
       const name = str(v, 'name') ?? path.basename(fs.realpathSync(ctx.root)) ?? 'project'
       if (flag(v, 'from-flyway')) {
         const roles: Record<string, Role> = {}
@@ -201,9 +211,90 @@ const COMMANDS: Record<string, Command> = {
         createSample(ctx.root, str(v, 'engine')!)
         return [{ project: 'shop-sample', path: ctx.root }, `Created the sample project in ${ctx.root}; add an environment, then run its scripts`]
       }
-      if (flyway.detect(ctx.root).length) process.stderr.write('note: this folder has a Flyway config; `liftoff init --from-flyway` converts it\n')
+      const [other] = recognise(ctx.root)
+      if (other) process.stderr.write(`note: this folder is used by ${toolById(other.tool)!.name}; \`liftoff import\` takes its project over, in a new folder\n`)
       init(ctx.root, name, str(v, 'engine')!)
       return [{ project: name, path: ctx.root }, `Created ${PROJECT_FILE} in ${ctx.root}`]
+    },
+  },
+  import: {
+    help: 'Take over the project of another migration tool, in a new folder. The old files are only read, and no database is touched',
+    options: {
+      from: { type: 'string', help: 'Folder of the old project', value: 'DIR' },
+      to: { type: 'string', help: 'Folder for the new LiftOff project', value: 'DIR' },
+      tool: { type: 'string', help: `Which tool, when the files do not tell: ${TOOLS.filter((t) => t.id !== 'none').map((t) => t.id).join(', ')}` },
+      preview: { type: 'boolean', help: 'Show the scripts and what does not carry over, and write nothing' },
+      'new-start': { type: 'boolean', help: 'Leave the old scripts behind: `liftoff adopt` then writes one script from a database' },
+      name: { type: 'string', help: 'Project name (default: the name of the new folder)' },
+      engine: { type: 'string', help: 'postgresql, sqlserver, mysql, oracle or sqlite, when no connection in the old settings tells' },
+      table: { type: 'string', help: "The old tool's own table, when it has another name than usual" },
+      changelog: { type: 'string', help: 'Liquibase: the changelog to start from, when the folder has more than one', value: 'FILE' },
+      contexts: { type: 'string', multiple: true, help: 'Liquibase: the contexts used on an environment, e.g. test=test,demo; test= when none were given (repeatable)', value: 'ENVIRONMENT=CONTEXTS' },
+      variable: { type: 'string', multiple: true, help: 'DbUp: the value of a $NAME$ variable (repeatable)', value: 'NAME=VALUE' },
+      'use-folder': { type: 'boolean', help: 'Go on when the new folder is already used by something else (nothing there is replaced)' },
+    },
+    async run(_ctx, v) {
+      const from = path.resolve(str(v, 'from') ?? '')
+      if (str(v, 'from') === undefined) throw new UsageError('import needs --from: the folder of the old project')
+      if (str(v, 'to') === undefined && !flag(v, 'preview')) throw new UsageError('import needs --to: a new folder for the LiftOff project (or --preview)')
+      const pairs = (k: string) => Object.fromEntries(((v[k] as string[] | undefined) ?? []).map((p) => {
+        if (p.indexOf('=') < 1) throw new UsageError(`--${k} ${p}: use NAME=VALUE`)
+        return [p.slice(0, p.indexOf('=')), p.slice(p.indexOf('=') + 1)]
+      }))
+      const seen = recognise(from)
+      const tool = toolById(str(v, 'tool') ?? seen[0]?.tool ?? '')
+      if (!tool || tool.id === 'none') throw configError(str(v, 'tool') ? `LiftOff does not know the tool '${str(v, 'tool')}'` : `no migration tool recognised in ${from}; name it with --tool`)
+      if (str(v, 'tool') === undefined && seen.length > 1) throw configError(`${from} has files of ${seen.map((s) => toolById(s.tool)!.name).join(' and ')}; choose one with --tool`)
+      const start = flag(v, 'new-start')
+      if (!tool.keep && !start) throw configError(`the scripts of ${tool.name} cannot be kept: ${tool.why}. Take the new start: --new-start`)
+      const contexts = Object.fromEntries(Object.entries(pairs('contexts')).map(([k, c]) => [k, c.split(',').map((x) => x.trim()).filter(Boolean)]))
+      const plan = mv.readOld(tool.id, from, { engine: str(v, 'engine') === undefined ? undefined : engineById(str(v, 'engine')!).id, table: str(v, 'table'), changelog: str(v, 'changelog'), contexts, variables: pairs('variable') })
+      if (!plan.engine) throw configError('no connection in the old settings tells which database engine it is; name it with --engine')
+      if (start) Object.assign(plan, { scripts: [], not_carried: [], contexts: [], variables: [], placeholders: {} })
+      if (!start && !plan.scripts.length) throw configError([`there are no scripts to keep in ${from}`, ...plan.not_carried.map((n) => `${n.what}: ${n.why}`), ...(plan.changelogs.length ? [`Choose a changelog with --changelog: ${plan.changelogs.join(', ')}`] : plan.notes)].join('\n'))
+      const ask = plan.contexts.length > 0 && !Object.keys(contexts).length
+      const lines = [
+        ...plan.scripts.map((s) => `  ${s.from}  ->  ${s.name}${s.undo === undefined ? '' : ' and its undo script'}`),
+        ...(plan.connections.length ? ['  environments:', ...plan.connections.map(shown).map((c) => `    ${c.name.padEnd(16)} ${c.role.padEnd(8)} ${c.url}`)] : []),
+        ...plan.notes.map((n) => `  note: ${n}`),
+        ...plan.not_carried.map((n) => `  not carried over: ${n.what}: ${n.why}`),
+        ...(plan.variables.length ? [`  variables, give those that are one a value with --variable: ${plan.variables.join(', ')}`] : []),
+        ...(ask ? [`  contexts: ${plan.contexts.join(', ')}. Say per environment which were used, with --contexts`] : []),
+      ]
+      const result = { ...plan, connections: plan.connections.map(shown) }
+      if (flag(v, 'preview')) return [{ ...result, written: null }, [`${tool.name} in ${from} (nothing written):`, ...lines].join('\n')]
+      if (ask) throw configError(`the changelog uses the contexts ${plan.contexts.join(', ')}. Say per environment which were used, e.g. --contexts prod=prod --contexts test=${plan.contexts[0]}`)
+      const to = path.resolve(str(v, 'to')!)
+      mv.createProject({ tool: tool.id, from, to, name: str(v, 'name') ?? path.basename(to), engine: plan.engine, environments: plan.connections, plan }, flag(v, 'use-folder'))
+      if (start) mv.finish(to)
+      const next = start
+        ? 'Next: add your databases and a scratch database, then liftoff -e <environment> adopt'
+        : 'Next: add your databases and a scratch database, then per database: liftoff -e <environment> import-history. It checks the scripts against the database, and records what ran there'
+      return [{ ...result, written: to }, [`${tool.name} taken over from ${from} into ${to}`, ...lines, next].join('\n')]
+    },
+  },
+  'import-history': {
+    help: 'After import: check an environment against the scripts, and record what the old tool ran there. Runs none of them',
+    options: {
+      scratch: { type: 'string', help: 'Scratch environment to build the scripts on; it gets erased (default: the one with role scratch)', value: 'NAME' },
+      'accept-differences': { type: 'boolean', help: 'Record also when the database differs from what its scripts build; the differences then show up as drift' },
+      preview: { type: 'boolean', help: 'Only check and show, and record nothing' },
+    },
+    async run(ctx, v) {
+      const cfg = load(ctx)
+      const [name] = cfg.pick(ctx.env)
+      const o = { scratch: str(v, 'scratch'), acceptDifferences: flag(v, 'accept-differences') }
+      const r = await (flag(v, 'preview') ? mv.prove(cfg, name, o, log) : mv.record(cfg, name, o, log))
+      const text = [
+        `${flag(v, 'preview') ? 'Would record' : 'Recorded'} ${r.recorded.length} script(s) on ${r.environment}`,
+        ...r.waiting.map((s) => `  waits for the next migrate: ${s}`),
+        ...r.skipped.map((s) => `  was skipped there, and only runs with --out-of-order: ${s}`),
+        ...r.unknown.map((s) => `  ran there, and has no script here: ${s}`),
+        ...r.edited.map((s) => `  changed after it ran: ${s}`),
+        ...r.differences.map((d) => `  ${d.kind === 'added' ? 'missing' : d.kind === 'removed' ? 'extra' : 'different'}: ${d.id}`),
+        r.differences.length ? '' : '  the database is what its scripts build',
+      ].filter(Boolean)
+      return [r, text.join('\n')]
     },
   },
   'import-flyway-history': {

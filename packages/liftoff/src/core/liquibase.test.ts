@@ -138,3 +138,11 @@ SELECT 4;
   assert.match(convertChangeSets(readChangelog(dir), { engine: 'sqlserver', contexts: {} }).scripts[2].sql, /plpgsql\nGO\nSELECT 3\nGO/)
   assert.match(convertChangeSets(readChangelog(dir), { engine: 'mysql', contexts: {} }).scripts[2].sql, /^DELIMITER \/\n[\s\S]*\nDELIMITER ;\n$/)
 })
+
+test('more than one changelog: all in order, or the one that is chosen', () => {
+  const sql = (id: string) => `--liquibase formatted sql\n--changeset a:${id}\nSELECT ${id};\n`
+  const dir = make({ 'a.sql': sql('1'), 'b.sql': sql('2') })
+  const both = readChangelog(dir)
+  assert.deepEqual([both.roots, both.changeSets.map((c) => c.id)], [['a.sql', 'b.sql'], ['1', '2']])
+  assert.deepEqual(readChangelog(dir, 'b.sql').changeSets.map((c) => c.id), ['2'])
+})
