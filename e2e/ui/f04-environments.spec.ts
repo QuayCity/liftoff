@@ -130,6 +130,17 @@ test.describe('F04 Environments', () => {
     await expectNoA11yViolations(page, 'Environments with an excluded script')
   })
 
+  test('F04-H10 a baseline script is in the list: it runs first on a database without history, and is not needed on the others', async ({ page }) => {
+    await page.goto('/?open=1&ws=Environments&baseline=1')
+    for (const [env, text] of [['scratch', 'Runs first'], ['local', 'Not needed']]) {
+      await page.getByRole('region', { name: `${env} environment` }).click()
+      const row = page.getByRole('table', { name: `Migrations on ${env}` }).getByRole('row').filter({ hasText: 'baseline' })
+      await expect(row).toContainText(text)
+      await expect(row.getByRole('button')).toHaveCount(0)
+      await expectNoA11yViolations(page, `Baseline script on ${env}`)
+    }
+  })
+
   test('X-A11Y Environments', async ({ page }) => {
     await expectNoA11yViolations(page, 'Environments (light)')
     await page.goto('/?open=1&ws=Environments&theme=dark')

@@ -19,6 +19,12 @@ test('summary counts what needs doing', () => {
   assert.equal(summary([row('V1__a.sql', 'failed'), row('V2__b.sql', 'pending')]), '1 failed, 1 pending')
 })
 
+test('a baseline script that runs first counts as pending; one that is not needed does not', () => {
+  assert.equal(summary([row('B1__a.sql', 'runs_first'), row('V2__b.sql', 'pending')]), '2 pending')
+  assert.equal(summary([row('B1__a.sql', 'not_needed'), row('V2__b.sql', 'applied')]), 'up to date')
+  assert.match(describe(row('B1__a.sql', 'runs_first')), /runs first/)
+})
+
 test('describe says when it ran and whether it was edited since', () => {
   assert.equal(describe(row('V1__a.sql', 'applied')), 'applied · 2026-10-08 12:00:00 UTC')
   assert.equal(describe(row('V1__a.sql', 'applied', true)), 'applied · edited after it ran · 2026-10-08 12:00:00 UTC')

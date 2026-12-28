@@ -4,7 +4,7 @@
 import type { Config, Role } from './config.ts'
 import { activityTable, withConn, type Activity } from './db.ts'
 import { compareVersions, parseVersion, scan } from './migration.ts'
-import { compute, type MigrationInfo } from './runner.ts'
+import { listed, type MigrationInfo } from './runner.ts'
 
 export type EnvironmentOverview = {
   name: string
@@ -36,9 +36,9 @@ export async function overview(cfg: Config, limit = 25, only?: string): Promise<
     envs.map(async ([name, env]): Promise<EnvironmentOverview> => {
       try {
         return await withConn(name, env, async (c) => {
-          const migrations = compute(scripts, await c.readHistory(schema, table), { name, role: env.role })
+          const migrations = listed(scripts, await c.readHistory(schema, table), { name, role: env.role })
           const version = migrations
-            .filter((i) => (i.kind === 'versioned' || i.kind === 'baseline') && i.state === 'applied' && i.version !== null)
+            .filter((i) => (i.kind === 'versioned' || i.kind === 'baseline') && (i.state === 'applied' || i.state === 'baseline') && i.version !== null)
             .map((i) => i.version!)
             .sort((a, b) => compareVersions(parseVersion(a), parseVersion(b)))
             .at(-1)
@@ -48,7 +48,7 @@ export async function overview(cfg: Config, limit = 25, only?: string): Promise<
             ...groupsOf(name),
             error: null,
             version: version ?? null,
-            pending: migrations.filter((i) => i.state === 'pending').length,
+            pending: migrations.filter((i) => i.state === 'pending' || i.state === 'runs_first').length,
             failed: migrations.filter((i) => i.state === 'failed').length,
             activity: await c.readActivity(schema, activityTable(table), limit),
             migrations,

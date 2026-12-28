@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import type { HistoryRow } from './db.ts'
 import type { Script } from './migration.ts'
 import { parseVersion } from './migration.ts'
-import { compute } from './runner.ts'
+import { compute, listed } from './runner.ts'
 
 const script = (version: string, more: Partial<Script> = {}): Script =>
   ({ kind: 'versioned', version: parseVersion(version), description: 'x', fileName: `V${version}__x.sql`, path: '', sql: '', checksum: 1, ...more }) as Script
@@ -43,4 +43,15 @@ test('thousands of scripts: the time grows with their number, not with its squar
   assert.ok(compute(scripts, rows).every((i) => i.state === 'applied'))
   // Searching lists inside loops took about 7 s here; well under a tenth of one now. The margin is for a busy machine.
   assert.ok(performance.now() - started < 1000, `${performance.now() - started} ms`)
+})
+
+test('the list shows baseline scripts: what an empty database starts from, and what a database with history does not need', () => {
+  const b = (v: string, more: Partial<Script> = {}) => script(v, { kind: 'baseline', fileName: `B${v}__x.sql`, ...more })
+  const list = (scripts: Script[], rows: HistoryRow[]) => listed(scripts, rows).map((i) => [i.script, i.state])
+  const all = [b('1'), b('3'), script('2'), script('3'), script('4')]
+  assert.deepEqual(list(all, []), [['B1__x.sql', 'not_needed'], ['V2__x.sql', 'pending'], ['B3__x.sql', 'runs_first'], ['V3__x.sql', 'pending'], ['V4__x.sql', 'pending']])
+  assert.deepEqual(list(all, [row(1, '3', { type: 'SQL_BASELINE', script: 'B3__x.sql' })]).filter(([s]) => s.startsWith('B')), [['B1__x.sql', 'not_needed'], ['B3__x.sql', 'baseline']], 'not listed twice')
+  assert.deepEqual(list([b('1'), script('1'), script('2')], [row(1, '1'), row(2, '2')]), [['B1__x.sql', 'not_needed'], ['V1__x.sql', 'applied'], ['V2__x.sql', 'applied']])
+  assert.deepEqual(list([b('1', { restart: true })], [row(1, '7')])[0], ['B1__x.sql', 'runs_first'], 'a restart comes first, also with history')
+  assert.ok(compute(all, []).every((i) => i.kind !== 'baseline'), 'what runs is decided without them')
 })

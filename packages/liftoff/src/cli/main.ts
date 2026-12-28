@@ -97,7 +97,7 @@ function infoTable(infos: runner.MigrationInfo[]): string {
   const row = (a: string, b: string, c: string, d: string, e: string) => `${a.padEnd(16)} ${b.padEnd(32)} ${c.padEnd(15)} ${d.padEnd(20)} ${e.padStart(8)}`
   const lines = [row('Version', 'Description', 'State', 'Ran on', 'Took')]
   for (const i of infos) {
-    const state = i.state.replaceAll('_', '') + (i.checksum_mismatch ? ' (changed!)' : '')
+    const state = (i.kind === 'baseline' && i.state !== 'baseline' ? i.state.replaceAll('_', ' ') : i.state.replaceAll('_', '')) + (i.checksum_mismatch ? ' (changed!)' : '')
     lines.push(row(i.version ?? '(repeatable)', truncate(i.description, 32), state, i.installed_on ?? '', i.execution_time_ms === null ? '' : `${i.execution_time_ms} ms`))
   }
   return lines.join('\n').trimEnd()

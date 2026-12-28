@@ -87,6 +87,8 @@ a script that was **edited after it ran**: the checksum no longer matches the fi
 | missing | ran here, but the file is gone |
 | future | ran here, and is newer than any file you have (another branch ran it) |
 | baseline | a baseline row: the database was marked as being at this version |
+| runs first | a [baseline script](scripts.md#baseline-scripts), on a database without history: the next `migrate` starts from it. A database that already has objects is checked against it instead |
+| not needed | a baseline script that this database did not start from: only empty databases use it |
 | belowbaseline | covered by a baseline: never runs here |
 | excluded | not for this environment ([`-- liftoff:for`](scripts.md#scripts-for-some-environments-only)): never runs here |
 

@@ -3,7 +3,7 @@ import type { ReactNode } from 'react'
 import { IconButton, cx } from './controls'
 import { toneText } from './overlays'
 
-export type MigrationState = 'pending' | 'applied' | 'failed' | 'outdated' | 'ignored' | 'missing' | 'baseline' | 'undone' | 'future' | 'excluded' | 'skipped'
+export type MigrationState = 'pending' | 'applied' | 'failed' | 'outdated' | 'ignored' | 'missing' | 'baseline' | 'undone' | 'future' | 'excluded' | 'skipped' | 'runs_first' | 'not_needed'
 
 // Colour is never the only cue: every state has its own icon and word.
 const pill: Record<MigrationState, [string, LucideIcon, string]> = {
@@ -18,6 +18,8 @@ const pill: Record<MigrationState, [string, LucideIcon, string]> = {
   future: ['Future', CircleDashed, 'bg-accent-subtle text-accent'],
   excluded: ['Not here', EyeOff, 'bg-surface-sunken text-muted'],
   skipped: ['Skipped', SkipForward, 'bg-surface-sunken text-muted'],
+  runs_first: ['Runs first', ArrowDownToLine, 'bg-warning-subtle text-warning'],
+  not_needed: ['Not needed', CircleSlash, 'bg-surface-sunken text-muted'],
 }
 
 export function StatePill({ state }: { state: MigrationState }) {
