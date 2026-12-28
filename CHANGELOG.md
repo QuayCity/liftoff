@@ -5,6 +5,23 @@ workflow publishes that section as the release notes (the desktop app shows them
 What's new) and refuses a tag without one. Keep each list item on one line, and use only
 headings, list items and bold: the app shows nothing else.
 
+## 0.10.1
+
+### Fixed
+- **Moving a Flyway Desktop project works**: the wizard stopped with "Cannot convert object to primitive value" when the settings had static data tables.
+- Moving from Flyway also reads your own settings in flyway.user.toml, so your development database is filled in. It stays in your own file, which is not shared.
+- Passwords that Flyway keeps in a secret store of its own are asked for. Before, LiftOff looked for an environment variable that does not exist.
+- **Every schema comes along** when you move from another tool: the ones the scripts make, and with a new start every schema the database uses. Before, only the default one was compared, without a word about the others.
+- Moving from Flyway on PostgreSQL: tables without a schema in the script go to the default schema of the old project again, not to public.
+- The first migrate on an empty database makes all schemas in liftoff.toml, not only the first one (PostgreSQL and SQL Server).
+- A script with a plain CREATE SCHEMA can be built on the scratch database again and again.
+- before-each-script and after-each-script also run around the baseline script on an empty database.
+- MySQL: triggers as mysqldump writes them were skipped without a message. They are now made.
+- adopt says which schemas of the database it leaves out.
+
+### New
+- Example projects of every tool you can move from, with their databases, in examples/moving on GitHub. Each release is tested with all of them.
+
 ## 0.10.0
 
 ### New

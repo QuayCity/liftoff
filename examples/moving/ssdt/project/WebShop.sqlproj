@@ -1,0 +1,13 @@
+<Project DefaultTargets="Build">
+  <Sdk Name="Microsoft.Build.Sql" Version="0.2.5-preview" />
+  <PropertyGroup>
+    <Name>WebShop</Name>
+    <DSP>Microsoft.Data.Tools.Schema.Sql.Sql160DatabaseSchemaProvider</DSP>
+    <ModelCollation>1033, CI</ModelCollation>
+  </PropertyGroup>
+  <ItemGroup>
+    <RefactorLog Include="WebShop.refactorlog" />
+    <PostDeploy Include="Scripts\PostDeployment.sql" />
+    <Build Remove="Scripts\**" />
+  </ItemGroup>
+</Project>

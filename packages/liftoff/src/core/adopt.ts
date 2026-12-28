@@ -8,7 +8,8 @@
 
 import * as fs from 'node:fs'
 import type { Config } from './config.ts'
-import { capture, save } from './diff.ts'
+import { withConn } from './db.ts'
+import { capture, save, usedSchemas } from './diff.ts'
 import { configError } from './errors.ts'
 import { scan } from './migration.ts'
 import { info, migrate, quiet, type Log } from './runner.ts'
@@ -22,6 +23,8 @@ export async function adopt(cfg: Config, envName: string | undefined, descriptio
   }
   if ((await info(cfg, name)).some((i) => i.installed_on !== null)) throw configError(`'${name}' already has migration history`)
   log('info', `Capturing the objects of '${name}'`)
+  const left = (await withConn(name, cfg.env(name), usedSchemas)).filter((s) => !cfg.project.schemas.some((x) => x.toLowerCase() === s.toLowerCase()))
+  if (cfg.project.schemas.length && left.length) log('warn', `'${name}' also has objects in ${left.join(', ')}, which this project does not manage; add ${left.length > 1 ? 'them' : 'it'} to schemas in liftoff.toml first if they belong to it`)
   const g = await capture(cfg, name, description, true)
   const file = save(cfg, g.file_name, g.sql)
   try {

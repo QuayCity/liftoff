@@ -145,3 +145,11 @@ test('flyway.user.toml: its databases come along, and stay personal', () => {
   assert.ok(!shared.includes('mine') && !shared.includes('pw-'), shared)
   assert.match(fs.readFileSync(path.join(dir, USER_FILE), 'utf8'), /databaseName=mine/)
 })
+
+test('a password in a secret store of Flyway is asked for, not made into a variable', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lo-fwsecret-'))
+  fs.writeFileSync(path.join(dir, 'flyway.toml'), '[environments.dev]\nurl = "jdbc:sqlserver://db;databaseName=a"\nuser = "me"\npassword = "${localSecret.dev-password-1}"\n[environments.test]\nurl = "jdbc:sqlserver://db;databaseName=b"\nuser = "${env.WHO}"\npassword = "${env.PW}"\n')
+  const p = readProject(dir, {}, true)
+  assert.deepEqual(p.environments.map((e) => [e.env.user, e.env.password]), [['me', undefined], ['${env.WHO}', '${env.PW}']])
+  assert.match(p.report.not_converted.join('\n'), /environments\.dev\.password: .*localSecret.*fill it in/)
+})

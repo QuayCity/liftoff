@@ -5,13 +5,13 @@
 
 import { randomUUID } from 'node:crypto'
 import * as os from 'node:os'
-import type { Config, Environment } from './config.ts'
+import type { Config, Engine, Environment } from './config.ts'
 import { BaselineDiffersError, configError, DbError, isTemporary, LiftoffError, MigrationError, notBaselinedError, requireError, validateError } from './errors.ts'
 import { activityTable, dialect, open, type Conn, type EngineName, type Held, type HistoryRow, type NewRow, type LockOptions } from './db.ts'
 import { run as git } from './git.ts'
 import { applyPlaceholders, compareVersions, encodingNote, holds, isFor, misnamedNote, parseExpression, parseVersion, scan, scanCallbacks, versionKey, versionNote, type Callback, type Event, type Kind, type Script, type Version } from './migration.ts'
 import { batchStatement, runBatches } from './batch.ts'
-import { clientCommands, ownTransaction, starts } from './sql.ts'
+import { clientCommands, createdSchemas, ownTransaction, starts } from './sql.ts'
 
 export type State =
   | 'pending'
@@ -537,11 +537,28 @@ function inTurn<T>(work: () => Promise<T>): Promise<T> {
 }
 
 /** The newest B script at or below `target`. */
-export function baselineScript(scripts: Script[], target: Version | undefined): Script | undefined {
+function baselineScript(scripts: Script[], target: Version | undefined): Script | undefined {
   return scripts
     .filter((s) => s.kind === 'baseline' && (!target || (s.version && compareVersions(s.version, target) <= 0)))
     .sort((a, b) => compareVersions(a.version, b.version))
     .at(-1)
+}
+
+/** The schemas that the scripts of an empty database make themselves: a baseline script stands for the ones before it. */
+export function madeByScripts(scripts: Script[], engine: Engine, target: Version | undefined, without: string[] = []): Set<string> {
+  const b = baselineScript(scripts, target)
+  const run = scripts.filter((s) => s === b || (s.kind === 'versioned' && !without.includes(s.fileName) && (!target || compareVersions(s.version, target) <= 0) && (!b || compareVersions(s.version, b.version) > 0)))
+  return new Set(createdSchemas(run.map((s) => s.sql), engine))
+}
+
+/** The SQL that makes the project's schemas an empty database does not have, and no script makes. */
+async function newSchemas(c: Conn, cfg: Config, scripts: Script[], target: Version | undefined): Promise<string[]> {
+  const e = dialect[c.engine]
+  const others = cfg.project.schemas.slice(1)
+  if (!others.length || (e.id !== 'postgresql' && e.id !== 'sqlserver')) return []
+  const there = new Set((await c.query(e.id === 'postgresql' ? 'SELECT nspname FROM pg_namespace' : 'SELECT name FROM sys.schemas')).map((r) => String(r[0])))
+  const made = madeByScripts(scripts, e.id, target)
+  return others.filter((s) => !there.has(s) && !made.has(s)).map((s) => `CREATE SCHEMA ${e.quote(s)}`)
 }
 
 /** The script's SQL with this environment's placeholder values. */
@@ -612,11 +629,12 @@ async function dryRun(cfg: Config, c: Conn, name: string, as: Target, scripts: S
         return `\n-- ${cb.fileName} (callback: ${event})${tx ? '' : ' (runs outside a transaction)'}\n${tx ? `${d.begin};\n${body}\nCOMMIT;\n` : `${body}\n`}`
       })
       .join('')
+  if (!rows.length) for (const make of await newSchemas(c, cfg, scripts, target)) sql += `\n${make};\n`
   sql += callbacks('before-migrate')
   const result: MigrateResult = { environment: name, applied: [], execution_time_ms: 0, dry_run_sql: null }
   const b = rows.length === 0 && !opts.only && opts.topic === undefined ? baselineScript(scripts, target) : undefined
   if (b) {
-    sql += `\n-- ${b.fileName} (empty database: built from the baseline script)\n${d.begin};\n${sqlFor(cfg, name, b).trimEnd()}\nCOMMIT;\n`
+    sql += `${callbacks('before-each-script')}\n-- ${b.fileName} (empty database: built from the baseline script)\n${d.begin};\n${sqlFor(cfg, name, b).trimEnd()}\nCOMMIT;\n${callbacks('after-each-script')}`
     result.applied.push({ script: b.fileName, version: b.version?.text ?? null, execution_time_ms: 0, transactional: true })
     // The V scripts it covers would then be below the baseline.
     infos = infos.filter((i) => i.kind !== 'versioned' || compareVersions(parseVersion(i.version!), b.version) > 0)
@@ -664,6 +682,8 @@ async function migrateLocked(
   const [schema, table] = [cfg.historySchema(), cfg.project.history_table]
   await c.ensureHistory(schema, table)
   let rows = await c.readHistory(schema, table)
+  // The scripts may count on the schemas in liftoff.toml: on the scratch database they are always there.
+  if (!rows.length) for (const make of await newSchemas(c, cfg, scripts, target)) await c.batch(make).catch((e) => log('warn', `${make}: ${failure(e)}`))
 
   // Scripts that create what already exists fail half-way; ask for a baseline instead.
   // (--only never builds from a B script: it runs what it names.)
@@ -685,6 +705,7 @@ async function migrateLocked(
     rows = await c.readHistory(schema, table)
   } else if (b) {
     log('info', `Empty database: building it from ${b.fileName}`)
+    await run('before-each-script')
     const t = Date.now()
     try {
       await runScript(c, cfg, b, sqlFor(cfg, name, b), modeOf(c.engine, b.sql), 'SQL_BASELINE')
@@ -692,6 +713,7 @@ async function migrateLocked(
       throw new MigrationError(b.fileName, failure(e))
     }
     result.applied.push({ script: b.fileName, version: b.version?.text ?? null, execution_time_ms: Date.now() - t, transactional: true })
+    await run('after-each-script')
     rows = await c.readHistory(schema, table)
   }
   const infos = compute(scripts, rows, as)

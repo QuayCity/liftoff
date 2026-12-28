@@ -11,9 +11,9 @@
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
-import { Config, defaultSchemas, initWith, saveEnvironment, saveProject, serverOf, type Engine, type Environment, type Project } from './config.ts'
+import { Config, defaultSchemas, initWith, interpolate, saveEnvironment, saveProject, serverOf, type Engine, type Environment, type Project } from './config.ts'
 import { dialect, engineForUrl, withConn, type Conn, type HistoryRow } from './db.ts'
-import { capture, diffSchemas, modelOf, rebuildScratch, scratchEnv } from './diff.ts'
+import { capture, diffSchemas, modelOf, rebuildScratch, scratchEnv, usedSchemas } from './diff.ts'
 import { BaselineDiffersError, configError, LiftoffError, validateError } from './errors.ts'
 import { translateRows } from './flyway.ts'
 import type { SqliteConn } from './sqlite.ts'
@@ -86,9 +86,18 @@ export function stage(m: Move): { cfg: Config; remove: () => void } {
   }
 }
 
+/** A schema that the old tool made for itself: Atlas' own, and pgroll's with a view of the tables per version. */
+const ofTool = (tool: ToolId, schema: string, all: string[]): boolean =>
+  schema === toolById(tool)?.table || (tool === 'pgroll' && (schema === 'pgroll' || all.some((s) => schema.startsWith(`${s}_`))))
+
 /** The new start: the plan with one baseline script that has everything `envName` has now. */
 export async function startFrom(m: Move, envName: string): Promise<OldProject> {
-  const plan: OldProject = { ...m.plan, scripts: [], not_carried: [], contexts: [], variables: [], placeholders: {}, start: true }
+  const c = m.environments.find((e) => e.name === envName)
+  if (!c) throw configError(`there is no environment '${envName}'`)
+  const used = await withConn(envName, envOf({ ...c, url: interpolate(c.url) }), usedSchemas)
+  const has = new Set(m.plan.schemas.map((s) => s.toLowerCase()))
+  const schemas = [...m.plan.schemas, ...used.filter((s) => !has.has(s.toLowerCase()) && !ofTool(m.tool, s, used))]
+  const plan: OldProject = { ...m.plan, schemas, scripts: [], not_carried: [], contexts: [], variables: [], placeholders: {}, start: true }
   const s = stage({ ...m, plan })
   try {
     const g = await capture(s.cfg, envName, 'existing schema', true)

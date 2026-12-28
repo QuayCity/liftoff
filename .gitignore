@@ -9,3 +9,6 @@ e2e/playwright-report/
 test-results/
 CLAUDE.md
 CLAUDE.local.md
+# The example projects have made-up passwords, for the test databases of docker-compose.yml.
+!examples/moving/**/.env
+!examples/moving/**/*.user.toml

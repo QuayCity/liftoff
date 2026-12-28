@@ -1,0 +1,8 @@
+[environments.development]
+url = "jdbc:sqlserver://localhost:51433;databaseName=webshop_dev;encrypt=true;trustServerCertificate=true"
+user = "sa"
+password = "Liftoff!2026"
+displayName = "Development database"
+
+[environments.shadow]
+password = "Liftoff!2026"

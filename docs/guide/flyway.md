@@ -26,7 +26,9 @@ What carries over:
 | Flyway | LiftOff |
 | --- | --- |
 | the locations (`filesystem:sql`) | `migrations = "sql"` |
-| the schemas | `schemas` |
+| the schemas, and those that the scripts make | `schemas` |
+| a default schema other than `public` (PostgreSQL) | `before-each-script__default_schema.sql` and `before-undo__default_schema.sql`, which set the `search_path` (with `init --from-flyway`: a note that says so) |
+| `flyway.user.toml` | your own databases go to `liftoff.user.toml`, passwords as always |
 | environments | environments, each with a role guessed from its name: starting with `dev` → dev, holding `shadow` or `scratch` → scratch, holding `prod` → prod, anything else → test |
 | URL and user | `url` and `user` (JDBC URLs are understood) |
 | password | the keychain; a `${env.X}` reference is kept as written in `liftoff.user.toml` |

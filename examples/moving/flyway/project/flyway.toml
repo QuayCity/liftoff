@@ -1,0 +1,55 @@
+id = "5d0c3f0e-1f5a-4d1c-9a41-7d9a4f1c2b10"
+name = "WebShop"
+databaseType = "SqlServer"
+
+[flyway]
+callbackLocations = [ "filesystem:callbacks" ]
+defaultSchema = "dbo"
+errorOverrides = [ "S0001:0:I-" ]
+locations = [ "filesystem:migrations" ]
+mixed = true
+outOfOrder = true
+schemaModelLocation = "schema-model"
+validateMigrationNaming = true
+baselineOnMigrate = true
+baselineVersion = "001_20250106090000"
+
+[flyway.sqlserver.clean]
+mode = "all"
+
+[flyway.placeholders]
+owner = "WebShop"
+
+[flywayDesktop]
+developmentEnvironment = "development"
+shadowEnvironment = "shadow"
+generateUndo = true
+
+[redgateCompare]
+filterFile = "filter.rgf"
+
+[redgateCompare.sqlserver]
+filterFile = "Filter.scpf"
+
+[redgateCompare.sqlserver.options.behavior]
+addNoPopulationToFulltextIndexes = false
+includeDependencies = true
+
+[[redgateCompare.staticDataTables]]
+schema = "dbo"
+table = "Country"
+
+[[redgateCompare.staticDataTables]]
+schema = "sales"
+table = "Order Status"
+
+[environments.shadow]
+url = "jdbc:sqlserver://localhost:51433;databaseName=webshop_shadow;encrypt=true;trustServerCertificate=true"
+user = "sa"
+displayName = "Shadow database"
+provisioner = "clean"
+password = "${localSecret.shadow-password-1}"
+
+[environments.production]
+url = "jdbc:sqlserver://sql.example.com:1433;databaseName=webshop;encrypt=true;authentication=ActiveDirectoryInteractive"
+displayName = "Production"

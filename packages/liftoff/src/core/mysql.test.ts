@@ -27,6 +27,8 @@ test('MySQL scripts: sent whole, except at DELIMITER lines', () => {
   const parts = splitScript("DELIMITER //\ncreate procedure p() begin select ';'; select 1; end //\n# a comment //\nselect 'it''s //' //\nDELIMITER ;\nselect 2;\n")
   assert.deepEqual(parts, ["create procedure p() begin select ';'; select 1; end", "# a comment //\nselect 'it''s //'", 'select 2;'])
   assert.deepEqual(splitScript('-- only a comment\n'), [])
+  // As mysqldump writes a trigger: nothing outside the comments, and MySQL runs what is in them.
+  assert.deepEqual(splitScript("DELIMITER ;;\n/*!50003 CREATE*/ /*!50003 TRIGGER t BEFORE INSERT ON a FOR EACH ROW SET NEW.x = 1 */;;\nDELIMITER ;\n"), ["/*!50003 CREATE*/ /*!50003 TRIGGER t BEFORE INSERT ON a FOR EACH ROW SET NEW.x = 1 */"])
 })
 
 test('MySQL: DDL runs outside a transaction, data changes inside one', () => {
