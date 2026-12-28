@@ -5,6 +5,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import * as checks from '../src/core/checks.ts'
 import { Config } from '../src/core/config.ts'
+import { withConn } from '../src/core/db.ts'
 import * as diff from '../src/core/diff.ts'
 import { MigrationError } from '../src/core/errors.ts'
 import * as model from '../src/core/model.ts'
@@ -337,5 +338,18 @@ test('Oracle: a data change in batches', { skip: !admin && 'set LIFTOFF_TEST_ORA
 
 test('Oracle: Flyway history', { skip: !admin && 'set LIFTOFF_TEST_ORACLE' }, async () => {
   await freshUsers('fw_test')
-  await flywayHistory(project('oracle', [['test', url, 'test', env('fw_test')]]))
+  const p = project('oracle', [['test', url, 'test', env('fw_test')]])
+  // Flyway makes its columns with names in small letters.
+  const columns = ['installed_rank', 'version', 'description', 'type', 'script', 'checksum', 'installed_by', 'installed_on', 'execution_time', 'success']
+  await flywayHistory(p, columns.map((c) => `ALTER TABLE "flyway_schema_history" RENAME COLUMN ${c} TO "${c}";`).join('\n'))
+})
+
+test('Oracle: a run that is refused is in the activity, without scripts', { skip: !admin && 'set LIFTOFF_TEST_ORACLE' }, async () => {
+  await freshUsers('fw_test')
+  const p = project('oracle', [['test', url, 'test', env('fw_test')]])
+  p.write('V1__a.sql', 'create table a (id int);\n')
+  await sql(p.cfg(), 'test', 'create table own (id int)')
+  await assert.rejects(runner.migrate(p.cfg(), 'test'))
+  const rows = await withConn('test', p.cfg().env('test'), (c) => c.readActivity('', 'liftoff_schema_history_activity', 5))
+  assert.deepEqual(rows.map((r) => [r.operation, r.success, r.scripts]), [['migrate', false, []]])
 })

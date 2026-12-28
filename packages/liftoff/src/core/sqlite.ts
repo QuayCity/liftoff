@@ -212,7 +212,8 @@ export class SqliteConn implements Conn {
   async readHistory(_schema: string, table: string): Promise<HistoryRow[]> {
     if (!(await this.tableExists(table))) return []
     const rows = await this.query(
-      `SELECT installed_rank, version, description, type, script, checksum, installed_by, installed_on, execution_time, success
+      `SELECT installed_rank, version, description, type, script, checksum, installed_by,
+              COALESCE(strftime('%Y-%m-%dT%H:%M:%SZ', installed_on), installed_on), execution_time, success
        FROM ${quote(table)} ORDER BY installed_rank`,
     )
     return rows.map((r) => ({

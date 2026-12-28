@@ -481,5 +481,8 @@ test('SQLite: a data change in batches', async () => {
 
 test('SQLite: Flyway history', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lo-litefw-'))
-  await flywayHistory(project('sqlite', [['test', `sqlite:${dir}/test.db`, 'test']]))
+  const p = project('sqlite', [['test', `sqlite:${dir}/test.db`, 'test']])
+  // Flyway writes UTC there, without saying so.
+  await flywayHistory(p, "UPDATE flyway_schema_history SET installed_on = '2026-12-28 10:03:50.123'")
+  assert.equal((await runner.info(p.cfg(), 'test'))[0].installed_on, '2026-12-28T10:03:50Z')
 })
