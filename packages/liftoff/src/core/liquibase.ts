@@ -34,6 +34,8 @@ export type ChangeSet = {
 export type Changelog = {
   /** the changelog it starts from */
   root: string
+  /** the changelogs that no other one includes; more than one: which is it? */
+  roots: string[]
   changeSets: ChangeSet[]
   properties: Record<string, string>
   /** every word used in a context */
@@ -183,7 +185,7 @@ const isChangelog = (f: string) => /\.(sql|xml|ya?ml|json)$/i.test(f)
 
 /** The changelog in `dir`, from `root` (or the one its files point to). */
 export function readChangelog(dir: string, root?: string, search: string[] = []): Changelog {
-  const log: Changelog = { root: '', changeSets: [], properties: {}, contexts: [], unsupported: [], notes: [] }
+  const log: Changelog = { root: '', roots: [], changeSets: [], properties: {}, contexts: [], unsupported: [], notes: [] }
   const all = walk(dir).files
   const read = (f: string) => decode(fs.readFileSync(path.join(dir, f)), f).sql
   const relative = (abs: string, what: string) => {
@@ -227,7 +229,8 @@ export function readChangelog(dir: string, root?: string, search: string[] = [])
     }
     roots = logs.filter((f) => !included.has(f))
     if (!roots.length) throw configError('no Liquibase changelog found in this folder')
-    if (roots.length > 1) log.notes.push(`No changelog includes the others, so they are taken in order of their names: ${roots.join(', ')}. Check that order`)
+    log.roots = roots
+    if (roots.length > 1) log.notes.push(`No changelog includes the others, so all are taken, in order of their names: ${roots.join(', ')}. If one of them is the changelog you run, choose that one`)
   }
   function under(folder: string): string[] {
     return all.filter((f) => f.startsWith(`${folder.replace(/\/$/, '')}/`) && isChangelog(f))
@@ -401,4 +404,9 @@ function delimited(sql: string, delimiter: string | undefined, engine: Engine): 
   if (engine === 'sqlserver') return parts.map((p) => `${p}\nGO\n`).join('')
   if (engine === 'oracle') return parts.map((p) => `${p}\n/\n`).join('')
   return parts.map((p) => (p.endsWith(';') ? p : `${p};`)).join('\n')
+}
+
+/** The changelogs that no other one includes. */
+export function readChangelogRoots(dir: string): string[] {
+  return readChangelog(dir).roots
 }
