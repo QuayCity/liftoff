@@ -105,7 +105,7 @@ export type ToolInfo = { id: string; name: string; keep: boolean; why: string | 
 export type RecognisedTool = { tool: string; name: string; files: string[]; count: number }
 /** `old`: the connection in the old settings it comes from, whose password is used when none is typed */
 export type MoveEnv = { name: string; url: string; user: string | null; password: string | null; role: Role; old: string | null }
-export type MoveStart = { env: string; name: string; sql: string }
+export type MoveStart = { env: string; name: string; sql: string; schemas?: string[] }
 export type MoveInput = {
   tool: string; from: string; to: string; name: string; engine: Engine | null; environments: MoveEnv[]
   contexts: Record<string, string[]>; variables: Record<string, string>; table: string | null; changelog: string | null

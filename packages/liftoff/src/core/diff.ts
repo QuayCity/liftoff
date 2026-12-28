@@ -13,7 +13,6 @@ import { nextVersion, parseName, scan, compareVersions, parseVersion } from './m
 import { notCompared } from './pgdiff.ts'
 import { createReference, diffReference, missingReference, readReference, referenceFiles, type ReferenceData } from './reference.ts'
 import * as runner from './runner.ts'
-import { createdSchemas } from './sql.ts'
 
 /** A database's schema, read by the engine it runs on (`engine`: the engine's tag, see engines.ts), with the rows of the reference tables. */
 export type Schema = { engine: string; model: Model; reference?: ReferenceData }
@@ -61,11 +60,7 @@ export function scratchEnv(cfg: Config, scratch: string | undefined): [string, E
  */
 async function reset(cfg: Config, s: Conn, target: string | undefined, without: string[] = []): Promise<void> {
   await s.resetSchemas(cfg.project.schemas)
-  const scripts = scan(cfg.migrationsDir())
-  const to = target === undefined ? undefined : parseVersion(target)
-  const base = runner.baselineScript(scripts, to)
-  const run = scripts.filter((x) => x === base || (x.kind === 'versioned' && !without.includes(x.fileName) && (!to || compareVersions(x.version, to) <= 0) && (!base || compareVersions(x.version, base.version) > 0)))
-  const made = new Set(createdSchemas(run.map((x) => x.sql), dialect[s.engine].id))
+  const made = runner.madeByScripts(scan(cfg.migrationsDir()), dialect[s.engine].id, target === undefined ? undefined : parseVersion(target), without)
   const q = dialect[s.engine].quote
   // What cannot be dropped stays, as before: the script then says what is wrong.
   for (const name of cfg.project.schemas.slice(1)) if (made.has(name)) await s.batch(`DROP SCHEMA ${q(name)}`).catch(() => {})
@@ -304,6 +299,21 @@ export function save(cfg: Config, fileName: string, sql: string): string {
     throw e
   }
   return file
+}
+
+/** The schemas of a database that have something in them, apart from the engine's own and those of extensions. */
+export async function usedSchemas(c: Conn): Promise<string[]> {
+  const q: Partial<Record<Conn['engine'], string>> = {
+    PostgreSQL: `SELECT n.nspname FROM pg_namespace n WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema' AND (
+      EXISTS (SELECT 1 FROM pg_class o WHERE o.relnamespace = n.oid AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.objid = o.oid AND d.deptype = 'e'))
+      OR EXISTS (SELECT 1 FROM pg_proc o WHERE o.pronamespace = n.oid AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.objid = o.oid AND d.deptype = 'e'))
+      OR EXISTS (SELECT 1 FROM pg_type o WHERE o.typnamespace = n.oid AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.objid = o.oid AND d.deptype = 'e'))) ORDER BY 1`,
+    'SQL Server': `SELECT s.name FROM sys.schemas s WHERE s.name NOT IN ('sys', 'INFORMATION_SCHEMA') AND (
+      EXISTS (SELECT 1 FROM sys.objects o WHERE o.schema_id = s.schema_id AND o.is_ms_shipped = 0)
+      OR EXISTS (SELECT 1 FROM sys.types t WHERE t.schema_id = s.schema_id AND t.is_user_defined = 1)) ORDER BY 1`,
+  }
+  const sql = q[c.engine]
+  return sql ? (await c.query(sql)).map((r) => String(r[0])) : []
 }
 
 /** The latest version applied (or baselined) on an environment. */

@@ -418,6 +418,37 @@ test('F23-H6 move a project from another tool in the real app: preview, check, p
   db.close()
 })
 
+test('F23-H7 every example project can be opened in the wizard', async () => {
+  const examples = path.join(repo, 'examples/moving')
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'liftoff-examples-')))
+  const [next, back] = ['Next', 'Back'].map((name) => page.getByRole('button', { name, exact: true }))
+  await page.getByRole('button', { name: 'Open another project' }).click()
+  await page.getByRole('button', { name: 'Move to LiftOff…' }).click()
+  const all = fs.readdirSync(examples).filter((n) => fs.existsSync(path.join(examples, n, 'project')))
+  expect(all.length).toBeGreaterThan(11)
+  for (const name of all) {
+    await test.step(name, async () => {
+      await page.getByLabel('Folder of the old project').fill(path.join(examples, name, 'project'))
+      // Bytebase leaves nothing in its files to recognise.
+      if (name === 'bytebase') await page.getByLabel('Which tool?').selectOption('bytebase')
+      await next.click()
+      await page.getByLabel('Folder for the new project').fill(path.join(dir, name))
+      await next.click()
+      await expect(page.getByRole('radio', { name: 'A new start' })).toBeVisible()
+      await expect(page.getByRole('alert')).toHaveCount(0)
+      await page.getByLabel('Database engine').selectOption(/flyway$|dbup|efcore|ssdt/.test(name) ? 'sqlserver' : name === 'golang-migrate' ? 'mysql' : 'postgresql')
+      await next.click()
+      await expect(page.getByText('The databases the old tool deployed to')).toBeVisible()
+      if (name === 'flyway') {
+        // From flyway.user.toml, and a password that only Flyway can read.
+        await expect(page.getByRole('group', { name: 'Database development' }).getByLabel('Connection URL')).toHaveValue(/webshop_dev/)
+        await expect(page.getByRole('group', { name: 'Database production' })).toBeVisible()
+      }
+      for (let i = 0; i < 3; i++) await back.click()
+    })
+  }
+})
+
 test('X-CONSOLE no console errors in the real app', async () => {
   checkConsole()
 })

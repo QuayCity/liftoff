@@ -1,0 +1,14 @@
+{
+  "operations": [
+    {
+      "create_table": {
+        "name": "customers",
+        "columns": [
+          { "name": "id", "type": "bigserial", "pk": true },
+          { "name": "name", "type": "text" },
+          { "name": "email", "type": "varchar(320)", "unique": true }
+        ]
+      }
+    }
+  ]
+}

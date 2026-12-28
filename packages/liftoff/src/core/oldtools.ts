@@ -295,6 +295,9 @@ const READERS: Partial<Record<ToolId, Reader>> = {
         not_carried.push({ what: f, why: /\.sql$/i.test(f) ? 'its name is not one that runs' : 'only .sql files run' })
       }
     }
+    const main = p?.engine === 'postgresql' ? p.schemas[0] : 'public'
+    // What these two set holds for the script that follows.
+    if (main !== 'public') for (const when of ['before-each-script', 'before-undo']) scripts.push({ id: '', name: `${when}__default_schema.sql`, sql: `-- Names without a schema are in ${main}, as they were for the old scripts.\nSET search_path TO "${main.replaceAll('"', '""')}", public;\n`, from: 'the default schema', before: '' })
     if (!p) return { scripts, not_carried, notes: ['No flyway.toml or flyway.conf was found, so the connections and settings are not known.'] }
     return {
       engine: p.engine, schemas: p.schemas, table: p.report.flyway_table, placeholders: p.placeholders, filters: p.filters, scripts, not_carried,

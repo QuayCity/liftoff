@@ -2,3 +2,5 @@
 *.png binary
 # Checksum fixtures must keep their exact bytes (CRLF, BOM) across checkouts.
 packages/liftoff/test/fixtures/** -text
+# The example projects as their own tools write them (byte order marks, CRLF).
+examples/moving/** -text

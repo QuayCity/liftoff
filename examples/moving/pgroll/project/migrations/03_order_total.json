@@ -1,0 +1,10 @@
+{
+  "operations": [
+    {
+      "sql": {
+        "up": "CREATE FUNCTION order_total(customer bigint) RETURNS numeric LANGUAGE sql STABLE AS $$ SELECT coalesce(sum(total), 0) FROM orders WHERE customer_id = customer $$",
+        "down": "DROP FUNCTION order_total(bigint)"
+      }
+    }
+  ]
+}

@@ -56,7 +56,7 @@ export function splitScript(sql: string): string[] {
   let delimiter = ';'
   let cur = ''
   const push = () => {
-    if (cur.replace(/--[^\n]*|#[^\n]*|\/\*[\s\S]*?\*\//g, '').trim()) out.push(cur.trim())
+    if (cur.replace(/--[^\n]*|#[^\n]*|\/\*(?!M?!)[\s\S]*?\*\//g, '').trim()) out.push(cur.trim())
     cur = ''
   }
   let quoteChar = ''

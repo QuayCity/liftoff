@@ -8,14 +8,14 @@ import { expect, type Page } from '@playwright/test'
  * it before the app closes, after the test's own tabs, which the app saves too.
  */
 export async function withoutSavedTabs(page: Page): Promise<() => Promise<void>> {
-  const key = 'liftoff:open-projects'
-  const saved = await page.evaluate((k) => localStorage.getItem(k), key)
-  if (saved !== null) {
-    await page.evaluate((k) => localStorage.removeItem(k), key)
+  const keys = ['liftoff:open-projects', 'liftoff:move']
+  const saved = await page.evaluate((ks) => ks.map((k) => localStorage.getItem(k)), keys)
+  if (saved.some((v) => v !== null)) {
+    await page.evaluate((ks) => ks.forEach((k) => localStorage.removeItem(k)), keys)
     await page.reload()
   }
   return async () => {
-    if (saved !== null) await page.evaluate(([k, v]) => localStorage.setItem(k, v), [key, saved]).catch(() => {})
+    for (const [i, v] of saved.entries()) if (v !== null) await page.evaluate(([k, x]) => localStorage.setItem(k, x), [keys[i], v]).catch(() => {})
   }
 }
 

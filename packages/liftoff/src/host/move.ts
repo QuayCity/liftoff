@@ -18,7 +18,7 @@ type Input = {
   tool: ToolId; from: string; to: string; name: string; engine: Engine | null; schemas?: string[]; environments: Env[]
   table?: string | null; changelog?: string | null; contexts?: Record<string, string[]>; variables?: Record<string, string>
   /** a new start: the script `move_start` gave */
-  start?: { env: string; name: string; sql: string } | null
+  start?: { env: string; name: string; sql: string; schemas?: string[] } | null
 }
 
 function read(m: Input, ran?: string[]): mv.OldProject {
@@ -51,7 +51,7 @@ async function full(m: Input): Promise<mv.Move> {
     const ran = lists.sort((a, b) => b.length - a.length)[0]
     if (ran?.length) plan = read(m, ran)
   }
-  if (m.start) plan = { ...plan, start: true, scripts: [{ id: '', name: m.start.name, sql: m.start.sql, from: m.start.env, before: '' }], not_carried: [], contexts: [], variables: [], placeholders: {} }
+  if (m.start) plan = { ...plan, schemas: m.start.schemas ?? plan.schemas, start: true, scripts: [{ id: '', name: m.start.name, sql: m.start.sql, from: m.start.env, before: '' }], not_carried: [], contexts: [], variables: [], placeholders: {} }
   return { tool: m.tool, from: m.from, to: m.to, name: m.name, engine: m.engine, schemas: m.schemas, environments: envs, plan }
 }
 
@@ -80,8 +80,8 @@ export const moveCommands: Record<string, (a: Args, h: Host) => unknown> = {
   },
   move_start: async (a) => {
     const m = await full({ ...(a.move as Input), start: null })
-    const [s] = (await mv.startFrom(m, String(a.env))).scripts
-    return { env: a.env, name: s.name, sql: s.sql }
+    const { schemas, scripts: [s] } = await mv.startFrom(m, String(a.env))
+    return { env: a.env, name: s.name, sql: s.sql, schemas }
   },
   move_prove: async (a, h) => {
     const s = mv.stage(await full(a.move as Input))

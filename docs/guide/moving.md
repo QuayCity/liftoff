@@ -31,6 +31,9 @@ Tool** in the command palette.
 7. **Make it.** Now the project is written. After that you record, one database at a time, what the old
    tool ran there, so that nothing runs twice. Production is asked for by itself.
 
+Want to try it first? [examples/moving](../../examples/moving/README.md) has a small project of every tool, with
+its database.
+
 You can stop at any time and come back: LiftOff keeps your answers on this computer, without the
 passwords. Databases you have not recorded yet are listed in **Environments** until you finish.
 
@@ -73,6 +76,10 @@ anyway; the differences then show up as drift.
 | Liquibase, changelogs in SQL | kept: a script per changeset |
 | Liquibase in XML, YAML or JSON; EF Core; Alembic | a new start, or [by hand](#by-hand) |
 | SSDT, pgroll, Bytebase, another tool | a new start |
+
+LiftOff only compares the schemas it manages: `schemas` in `liftoff.toml`. The ones from the old settings, the ones
+the scripts make, and with the wizard's new start every schema the database uses, are filled in for you.
+`liftoff adopt` names the ones it leaves out.
 
 The date of each script comes along too. Some tools save it without a time zone; LiftOff then reads it as
 the time of your computer, so it can be some hours off.

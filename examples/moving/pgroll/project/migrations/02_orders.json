@@ -1,0 +1,15 @@
+{
+  "operations": [
+    {
+      "create_table": {
+        "name": "orders",
+        "columns": [
+          { "name": "id", "type": "bigserial", "pk": true },
+          { "name": "customer_id", "type": "bigint", "references": { "name": "orders_customer", "table": "customers", "column": "id" } },
+          { "name": "total", "type": "numeric(12,2)", "check": { "name": "total_positive", "constraint": "total >= 0" } }
+        ]
+      }
+    },
+    { "create_index": { "name": "orders_by_customer", "table": "orders", "columns": [{ "column": "customer_id" }] } }
+  ]
+}

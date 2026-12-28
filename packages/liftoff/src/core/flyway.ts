@@ -234,6 +234,7 @@ export function readProject(root: string, o: ConvertOptions = {}, copied = false
   if (defaultSchemaSetting) schemas = [defaultSchemaSetting, ...schemas.filter((s) => s !== defaultSchemaSetting)]
   if (!schemas.length) schemas.push(...defaultSchemas(engine))
   r.schemas = schemas
+  if (!copied && engine === 'postgresql' && schemas[0] !== 'public') r.notes.push(`names without a schema went to ${schemas[0]}: put SET search_path TO "${schemas[0]}", public; in before-each-script.sql in ${r.migrations} to keep that`)
   const cleanAllowed = take('cleanDisabled')?.toLowerCase() === 'false'
   take('environment')
   const placeholders = Object.fromEntries([...p.settings].filter(([k]) => k.startsWith('placeholders.')).map(([k, v]) => [k.slice('placeholders.'.length), interpolateFlyway(v)]))
@@ -291,8 +292,16 @@ export function readProject(root: string, o: ConvertOptions = {}, copied = false
     }
     const saveName = envName === 'default' ? 'default' : envName.replace(/[^A-Za-z0-9_-]/g, '_')
     const role = o.roles?.[saveName] ?? roleFor(envName, desktop)
-    const user = fields.get('user')
-    const password = fields.get('password')
+    // ${localSecret.x}, ${vault.x}, …: only Flyway can look those up.
+    const known = (k: 'user' | 'password') => {
+      const v = fields.get(k)
+      const store = v && /\$\{(?!env\.)([A-Za-z]\w*)\.[^}]*\}/.exec(v)?.[1]
+      if (!store) return v
+      r.not_converted.push(`environments.${envName}.${k}: it is kept in ${store} of Flyway, which LiftOff cannot read; fill it in`)
+      return undefined
+    }
+    const user = known('user')
+    const password = known('password')
     const envPlaceholders = Object.fromEntries([...fields].filter(([k]) => k.startsWith('placeholders.')).map(([k, v]) => [k.slice('placeholders.'.length), interpolateFlyway(v)]))
     const skipped = o.only !== undefined && !o.only.includes(saveName)
     r.planned.push({ name: saveName, role, url: redactUrl(url), user: user ?? null, has_password: password !== undefined || redactUrl(url) !== url, skipped })

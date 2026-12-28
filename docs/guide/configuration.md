@@ -75,7 +75,7 @@ allow_clean = true
 | `name` | the folder's name | the project's name, shown in the apps |
 | `engine` | `postgresql` | `postgresql`, `sqlserver`, `mysql`, `oracle` or `sqlite`. Set by `liftoff init --engine`; it cannot change later |
 | `migrations` | `migrations` | the folder with the scripts, relative to the project folder. Sub-folders are read too |
-| `schemas` | `["public"]` or `["dbo"]` | the schemas LiftOff compares, captures and cleans. The history table goes in the first one. MySQL and Oracle: `[]`, as LiftOff manages the database each environment's URL names (MySQL) or the schema of the user it signs in as (Oracle). SQLite: `[]`, the whole file |
+| `schemas` | `["public"]` or `["dbo"]` | the schemas LiftOff compares, captures and cleans. The history table goes in the first one. The first `migrate` on a database makes the others too, unless a script does. MySQL and Oracle: `[]`, as LiftOff manages the database each environment's URL names (MySQL) or the schema of the user it signs in as (Oracle). SQLite: `[]`, the whole file |
 | `history_table` | `liftoff_schema_history` | the history table's name. Do not change it once databases have history |
 | `lock` | `advisory` | PostgreSQL: how two `migrate` runs at once keep out of each other's way. `advisory` uses a session advisory lock; `table` uses a lease row instead, for PgBouncer in transaction pooling, RDS Proxy and Aurora Limitless. SQL Server always uses an application lock, MySQL a named lock (GET_LOCK), Oracle a row lock held by a second connection, SQLite a lease row. A run waits for the other one; `--lock-timeout 60` gives up after that many seconds (exit 16) |
 | `placeholders` | none | `${name}` values for every environment (see [Placeholders](#placeholders)) |
