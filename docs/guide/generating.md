@@ -99,9 +99,9 @@ on SQL Server `EXEC sp_rename 'dbo.customers.mail', 'email', 'COLUMN';`, on the 
 check and foreign keys, indexes, views, procedures, functions, triggers, sequences and alias
 types.
 
-**PostgreSQL:** extensions, tables (columns, identity, serial, defaults, partitioning), primary
-keys, unique, check, exclusion and foreign keys, indexes, views and materialized views, functions
-and procedures, triggers, enums, domains, sequences, grants and comments.
+**PostgreSQL:** extensions, tables (columns, identity, serial, defaults, generated columns,
+partitioning), primary keys, unique, check, exclusion and foreign keys, indexes, views and
+materialized views, functions and procedures, triggers, enums, domains, sequences, grants and comments.
 
 **MySQL:** tables (columns, keys and indexes, foreign keys, checks, table options such as the
 engine, character set and comment), views, procedures, functions and triggers. Everything is

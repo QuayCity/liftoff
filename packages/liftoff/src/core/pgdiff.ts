@@ -1,7 +1,7 @@
 // PostgreSQL schema diff (C11): reads a database's schema from the catalog and turns differences
 // into steps (changes.ts).
-// Objects: extensions, tables (columns, identity, serial, defaults, partitioning), constraints (pk,
-// unique, check, exclusion, foreign key), indexes, views and materialized views, functions and
+// Objects: extensions, tables (columns, identity, serial, defaults, generated columns, partitioning),
+// constraints (pk, unique, check, exclusion, foreign key), indexes, views and materialized views, functions and
 // procedures, triggers, enum types, domains, standalone sequences, grants and comments.
 // Anything else in the managed schemas is counted and reported as "not compared", never silently
 // skipped (row-level security, rules, composite and range types, aggregates, operators, foreign
@@ -43,6 +43,8 @@ export type Column = {
   default: string | null
   /** "always" | "by default" */
   identity: string | null
+  /** a generated column: `(a * 2) STORED`. Left out on other columns, so older snapshots still compare as the same. */
+  generated?: string
 }
 
 export type Constraint = {
@@ -160,7 +162,7 @@ async function read(c: PgConn, schemas: string[], excludeTable: string): Promise
             a.attnotnull, pg_get_expr(d.adbin, d.adrelid), a.attidentity::text,
             case when c.relkind = 'p' then pg_get_partkeydef(c.oid) end,
             pn.nspname::text, pc.relname::text, pg_get_expr(c.relpartbound, c.oid),
-            a.attislocal
+            a.attislocal, a.attgenerated::text
      from pg_class c
      join pg_namespace n on n.oid = c.relnamespace
      left join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
@@ -181,7 +183,9 @@ async function read(c: PgConn, schemas: string[], excludeTable: string): Promise
     // A partition's inherited columns come from its parent.
     if (t.partition_of && r[11] === false) continue
     const identity = r[6] === 'a' ? 'always' : r[6] === 'd' ? 'by default' : null
-    t.columns.push(normalizeSerial({ name: s(r[2]), data_type: s(r[3]), not_null: r[4] as boolean, default: ns(r[5]), identity }))
+    const c: Column = { name: s(r[2]), data_type: s(r[3]), not_null: r[4] as boolean, default: ns(r[5]), identity }
+    // The catalog keeps a generated column's expression where other columns have their default.
+    t.columns.push(r[12] ? { ...c, default: null, generated: `(${s(r[5])}) ${r[12] === 'v' ? 'VIRTUAL' : 'STORED'}` } : normalizeSerial(c))
   }
 
   for (const r of await c.rows(
@@ -422,14 +426,16 @@ function colDef(c: Column): string {
   let s = `${q(c.name)} ${c.data_type}`
   if (c.identity) s += ` GENERATED ${c.identity.toUpperCase()} AS IDENTITY`
   if (c.default !== null) s += ` DEFAULT ${c.default}`
+  if (c.generated) s += ` GENERATED ALWAYS AS ${c.generated}`
   if (c.not_null && !c.data_type.endsWith('serial') && !c.identity) s += ' NOT NULL'
   return s
 }
 
 function createTable(t: string, tb: Table): string {
-  if (tb.partition_of) return `CREATE TABLE ${t} PARTITION OF ${qk(tb.partition_of[0])} ${tb.partition_of[1]};`
-  const body = tb.columns.map((c) => `    ${colDef(c)}`).join(',\n')
-  return tb.partition_by ? `CREATE TABLE ${t} (\n${body}\n) PARTITION BY ${tb.partition_by};` : `CREATE TABLE ${t} (\n${body}\n);`
+  // A partition can have partitions of its own.
+  const by = tb.partition_by ? ` PARTITION BY ${tb.partition_by}` : ''
+  if (tb.partition_of) return `CREATE TABLE ${t} PARTITION OF ${qk(tb.partition_of[0])} ${tb.partition_of[1]}${by};`
+  return `CREATE TABLE ${t} (\n${tb.columns.map((c) => `    ${colDef(c)}`).join(',\n')}\n)${by};`
 }
 
 const addConstraint = (t: string, c: Constraint): Step => step(c.foreign ? P_FKS : P_KEYS, `ALTER TABLE ${t} ADD CONSTRAINT ${q(c.name)} ${c.def};`)
@@ -571,30 +577,47 @@ export function compare(source: Model, target: Model): Change[] {
   }
 
   const sameCol = (a: Column, b: Column) => sameJson(a, b)
-  const sameCon = (a: Constraint, b: Constraint) => a.name === b.name && a.def === b.def && a.foreign === b.foreign
+  const depth = (tb: Table | undefined): number => (tb?.partition_of ? 1 + depth(source.tables.get(tb.partition_of[0])) : 0)
   for (const [k, nw] of sorted(source.tables)) {
     const t = qk(k)
     const steps: Step[] = []
     let destructive = false
     const old = target.tables.get(k)
+    // Columns that are dropped and added again; what hangs on them is made again too.
+    let again: string[] = []
     if (!old) {
       // Parents before their partitions.
-      steps.push(step(P_TABLES, createTable(t, nw), nw.partition_of ? 1 : 0))
+      steps.push(step(P_TABLES, createTable(t, nw), depth(nw)))
     } else if (old.partition_by !== nw.partition_by || JSON.stringify(old.partition_of) !== JSON.stringify(nw.partition_of)) {
       destructive = true
       steps.push(step(P_TABLES, `-- ${t}: partitioning changed; this needs a hand-written migration (new table, copy, swap).`))
     } else {
-      for (const c of nw.columns) {
-        const o = old.columns.find((o) => o.name === c.name)
-        if (!o) steps.push(step(P_TABLES, `ALTER TABLE ${t} ADD COLUMN ${colDef(c)};`))
-        else if (!sameCol(o, c)) destructive = alterColumn(t, o, c, steps) || destructive
+      const pairs = nw.columns.map((c) => [old.columns.find((o) => o.name === c.name), c] as const)
+      again = pairs.filter(([o, c]) => o && replaced(o, c, pairs)).map(([, c]) => c.name)
+      // Generated columns go first and come last: PostgreSQL refuses to drop or change a column they read.
+      const removed = old.columns.filter((o) => !nw.columns.some((c) => c.name === o.name))
+      const drop = (o: Column) => steps.push(step(P_TABLES, `ALTER TABLE ${t} DROP COLUMN ${q(o.name)};`))
+      for (const o of old.columns) if (again.includes(o.name) || (o.generated && removed.includes(o))) drop(o)
+      for (const [o, c] of pairs) {
+        if (o?.generated && !c.generated && !again.includes(c.name)) steps.push(step(P_TABLES, `ALTER TABLE ${t} ALTER COLUMN ${q(c.name)} DROP EXPRESSION;`))
       }
-      for (const o of old.columns) {
-        if (nw.columns.some((c) => c.name === o.name)) continue
-        destructive = true
-        steps.push(step(P_TABLES, `ALTER TABLE ${t} DROP COLUMN ${q(o.name)};`))
+      const added: Column[] = []
+      for (const [o, c] of pairs) {
+        if (!o || again.includes(c.name)) added.push(c)
+        else if (!sameCol(o, c)) destructive = alterColumn(t, o, c, steps) || destructive
+        // The values of a generated column can be computed again; those of any other column are lost.
+        if (o && again.includes(c.name) && !(o.generated && c.generated)) destructive = true
+      }
+      for (const o of removed) if (!o.generated) drop(o)
+      if (removed.length) destructive = true
+      for (const c of [...added.filter((c) => !c.generated), ...added.filter((c) => c.generated)]) steps.push(step(P_TABLES, `ALTER TABLE ${t} ADD COLUMN ${colDef(c)};`))
+      for (const n of again) {
+        const object = `COLUMN ${t}.${q(n)}`
+        if (source.comments.has(object)) steps.push(step(P_GRANTS, commentSql(object, source.comments.get(object))))
       }
     }
+    const sameDef = (a: string | undefined, b: string | undefined) => a === b && !again.some((n) => mentions(a, n))
+    const sameCon = (a: Constraint, b: Constraint) => a.name === b.name && sameDef(a.def, b.def) && a.foreign === b.foreign
     const oldT = old ?? { columns: [], constraints: [], indexes: new Map<string, string>(), partition_by: null, partition_of: null }
     for (const o of oldT.constraints) {
       const c = nw.constraints.find((c) => c.name === o.name)
@@ -604,10 +627,10 @@ export function compare(source: Model, target: Model): Change[] {
       const o = oldT.constraints.find((o) => o.name === c.name)
       if (!o || !sameCon(o, c)) steps.push(addConstraint(t, c))
     }
-    for (const [iname, odef] of sorted(oldT.indexes)) if (nw.indexes.get(iname) !== odef) steps.push(step(P_DROP, `DROP INDEX ${q(unkey(k)[0])}.${q(iname)};`))
-    for (const [iname, def] of sorted(nw.indexes)) if (oldT.indexes.get(iname) !== def) steps.push(step(P_KEYS, `${def};`))
+    for (const [iname, odef] of sorted(oldT.indexes)) if (!sameDef(nw.indexes.get(iname), odef)) steps.push(step(P_DROP, `DROP INDEX ${q(unkey(k)[0])}.${q(iname)};`))
+    for (const [iname, def] of sorted(nw.indexes)) if (!sameDef(oldT.indexes.get(iname), def)) steps.push(step(P_KEYS, `${def};`))
     if (steps.length) {
-      if (destructive) broken.push([out.length, k])
+      if (destructive || again.length) broken.push([out.length, k])
       out.push(change('table', 'Tables', dotted(k), old ? 'changed' : 'added', destructive, steps, old ? tableDdl(k, old) : null, tableDdl(k, nw)))
     }
   }
@@ -748,6 +771,16 @@ export function compare(source: Model, target: Model): Change[] {
     )
   }
   return out
+}
+
+/** Whether an expression names a column. ponytail: looks for the text, so a longer name matches too; that only makes something again that could stay. */
+const mentions = (def: string | undefined, column: string) => def !== undefined && def.includes(column.replaceAll('"', '""'))
+
+/** Whether a column has to be dropped and added again: PostgreSQL cannot make one generated, nor change its expression (before 17) or its type. */
+function replaced(o: Column, c: Column, pairs: (readonly [Column | undefined, Column])[]): boolean {
+  if (!c.generated) return o.generated?.endsWith(' VIRTUAL') ?? false // nothing is stored that could stay
+  if (o.generated !== c.generated || o.data_type !== c.data_type) return true
+  return pairs.some(([a, b]) => a && a.data_type !== b.data_type && mentions(c.generated, b.name))
 }
 
 /** True when the change may lose data (a type or identity change). */
