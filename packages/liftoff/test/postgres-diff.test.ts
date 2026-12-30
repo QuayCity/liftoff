@@ -6,11 +6,13 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { test } from 'node:test'
 import * as checks from '../src/core/checks.ts'
+import { byPhase, joined, type Change } from '../src/core/changes.ts'
 import { Config, saveProject } from '../src/core/config.ts'
 import { open } from '../src/core/db.ts'
 import * as diff from '../src/core/diff.ts'
 import * as flyway from '../src/core/flyway.ts'
 import * as model from '../src/core/model.ts'
+import * as pgd from '../src/core/pgdiff.ts'
 import type { PgConn } from '../src/core/postgres.ts'
 import * as runner from '../src/core/runner.ts'
 import { pgSchemaReset, project, sql } from './helpers.ts'
@@ -233,4 +235,66 @@ test('compare, generate and the rest on PostgreSQL', { skip: !base && 'set LIFTO
 
   // 7. Refuses to rebuild a database that is not a scratch database.
   await assert.rejects(diff.devVsMigrations(cfg, 'dev', 'test'), /refusing/)
+})
+
+// From one database to another and back: [what it shows, how it is, how it must become, may it lose data].
+const plain = 'create table t (a int, b int);'
+const twice = 'create table t (a int, b int generated always as (a * 2) stored);'
+const steps: [string, string, string, boolean][] = [
+  ['a new table with a generated column', '', `create table t (a int, "B b" text generated always as (upper('x' || a::text)) stored not null, b int generated always as (a * 2) stored);`, false],
+  ['a generated column in front of the column it reads', 'create table t (z int);', 'create table t (z int, b int generated always as (a * 2) stored, a int);', false],
+  [
+    'another expression, with everything that hangs on the column',
+    `${twice} alter table t add constraint b_ok check (b >= 0); create unique index t_b on t (b); create index t_a on t (a); comment on column t.b is 'Twice'; create view v as select b from t;`,
+    `create table t (a int, b int generated always as (a * 3) stored); alter table t add constraint b_ok check (b >= 0); create unique index t_b on t (b); create index t_a on t (a); comment on column t.b is 'Twice'; create view v as select b from t;`,
+    false,
+  ],
+  ['another type for the column it reads', twice, 'create table t (a bigint, b int generated always as (a * 2) stored);', true],
+  ['the column it reads goes', twice, 'create table t (c int, b int generated always as (c * 2) stored);', true],
+  ['only NOT NULL', twice, 'create table t (a int, b int generated always as (a * 2) stored not null);', false],
+  ['a plain column becomes generated', plain, twice, true],
+  ['a generated column becomes plain', twice, 'create table t (a int, b int not null default 5);', false],
+  ['a default becomes generated', 'create table t (a int, b int default 4);', twice, true],
+  [
+    'a partition with partitions, whose name sorts before its parent',
+    '',
+    `create table z (a int, d date, b int generated always as (a * 2) stored) partition by range (d);
+     create table m partition of z for values from ('2026-01-01') to ('2027-01-01') partition by list (a);
+     create table b partition of m for values in (1);`,
+    false,
+  ],
+]
+
+test('generated columns and sub-partitions, there and back, on PostgreSQL', { skip: !base && 'set LIFTOFF_TEST_PG' }, async (t) => {
+  const cfg = project('postgresql', [['dev', `${base}/shop_dev`, 'dev'], ['test', `${base}/shop_test`, 'test']]).cfg()
+  const read = async (env: string) => {
+    const c = (await open(env, cfg.env(env))) as PgConn
+    try {
+      return await pgd.introspect(c, ['public'], 'flyway_schema_history')
+    } finally {
+      await c.close()
+    }
+  }
+  const script = (changes: Change[], undo: boolean) => joined(changes.flatMap((c) => (undo ? c.undo_steps : c.steps)).sort(byPhase))
+  for (const [name, before, after, destructive] of steps) {
+    await t.test(name, async () => {
+      await sql(cfg, 'test', `${pgSchemaReset} ${before}`)
+      await sql(cfg, 'dev', `${pgSchemaReset} ${after}`)
+      const [was, wanted] = [await read('test'), await read('dev')]
+      const changes = pgd.diff(wanted, was)
+      assert.ok(changes.length, 'the difference is seen')
+      assert.equal(changes.some((c) => c.destructive), destructive, 'the warning about losing data')
+      await sql(cfg, 'test', script(changes, false))
+      assert.equal(script(pgd.diff(wanted, await read('test')), false), '', 'nothing differs afterwards')
+      await sql(cfg, 'test', script(changes, true))
+      assert.equal(script(pgd.diff(was, await read('test')), false), '', 'nothing differs after the undo')
+    })
+  }
+
+  await t.test('a generated column that becomes plain keeps its values', async () => {
+    await sql(cfg, 'test', `${pgSchemaReset} ${twice} insert into t (a) values (21);`)
+    await sql(cfg, 'dev', `${pgSchemaReset} ${plain}`)
+    await sql(cfg, 'test', script(pgd.diff(await read('dev'), await read('test')), false))
+    await sql(cfg, 'test', "do $$ begin if (select b from t) is distinct from 42 then raise 'the value is gone'; end if; end $$")
+  })
 })
